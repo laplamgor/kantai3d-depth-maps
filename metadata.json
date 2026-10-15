@@ -2,8 +2,8 @@
   "patches": [
     {
       "id": "A",
-      "pattern": "(=[^,;=]{0,50}\\(this\\)\\|\\|this;return ([^,;=]{0,50}=new PIXI.{0,80},){6}[^,;=]{0,50}=new [^;=]{0,80}\\((0x4f|79),(0xa4|164)\\),)",
-      "replacement": "= window.sound_options $1"
+      "pattern": "(constructor\\(\\)\\{(?:(?:const|let|var) [^;=]{1,40}=[^;=]{1,40};)?super\\(\\),)((?:this\\[[^\\]]{1,40}\\]=new PIXI\\[\\([^\\]]{1,40}\\)\\]\\(\\),)*this\\[[^\\]]{1,40}\\]=new [^;=]{0,80},this\\[[^\\]]{1,40}\\]\\[[^\\]]{1,40}\\]\\[[^\\]]{1,40}\\]\\((?:0x4f|79),(?:0xa4|164)\\),)",
+      "replacement": "$1window.sound_options = this,$2"
     },
     {
       "id": "B",
@@ -17,7 +17,7 @@
     },
     {
       "id": "D",
-      "pattern": "(function\\(\\)\\{[^{]{0,90},([^;=]{0,90}\\(\\),this[^=]{0,90}=null){11})([^,])",
+      "pattern": "(\\{(?:(?:const|let|var) [^;=]{1,40}=[^;=]{1,40};)?this\\[[^\\]]{1,40}\\]\\(\\),([^;=]{0,90}\\(\\),this[^=]{0,90}=null){11})([^,])",
       "replacement": "$1;\r\nthis._toggle120.dispose();\r\nthis._toggle120 = null;\r\nthis._toggle3d.dispose();\r\nthis._toggle3d = null;\r\nthis._toggle3d_ai.dispose();\r\nthis._toggle3d_ai = null; $3"
     },
     {
@@ -42,7 +42,7 @@
     },
     {
       "id": "I",
-      "pattern": "(var[^=]{0,19}=[^=]{0,29},[^=]{0,39}=[^=]{0,99},[^=]{0,99})(=.{0,99}0x0.{0,99}0x0.{0,99}PIXI.{0,999}\\((0x1eb,-0x58|491,-88)\\);var [^=]{0,99}=)",
+      "pattern": "(_0x[0-9a-f]{2,8})(=_0x[0-9a-f]{2,8}\\[[^\\]]{1,50}\\]\\[[^\\]]{1,50}\\]\\(_0x[0-9a-f]{2,8}\\),[\\s\\S]{1,1600}?\\((?:0x1eb,-0x58|491,-88)\\);(?:(?:const|let|var) )?_0x[0-9a-f]{2,8}=)",
       "replacement": "\r\n $1 = window.charar $2 window.charal = \r\n"
     },
     {
@@ -74,8 +74,8 @@
     },
     {
       "id": "A",
-      "pattern": "(\u003d[^,;\u003d]{0,50}\\(this\\)\\|\\|this;return ([^,;\u003d]{0,50}\u003dnew PIXI.{0,80},){6}[^,;\u003d]{0,50}\u003dnew [^;\u003d]{0,80}\\((0x4f|79),(0xa4|164)\\),)",
-      "replacement": "\u003d window.sound_options $1"
+      "pattern": "(constructor\\(\\)\\{(?:(?:const|let|var) [^;=]{1,40}=[^;=]{1,40};)?super\\(\\),)((?:this\\[[^\\]]{1,40}\\]=new PIXI\\[\\([^\\]]{1,40}\\)\\]\\(\\),)*this\\[[^\\]]{1,40}\\]=new [^;=]{0,80},this\\[[^\\]]{1,40}\\]\\[[^\\]]{1,40}\\]\\[[^\\]]{1,40}\\]\\((?:0x4f|79),(?:0xa4|164)\\),)",
+      "replacement": "$1window.sound_options \u003d this,$2"
     },
     {
       "id": "B",
@@ -89,7 +89,7 @@
     },
     {
       "id": "D",
-      "pattern": "(function\\(\\)\\{[^{]{0,90},([^;\u003d]{0,90}\\(\\),this[^\u003d]{0,90}\u003dnull){11})([^,])",
+      "pattern": "(\\{(?:(?:const|let|var) [^;=]{1,40}=[^;=]{1,40};)?this\\[[^\\]]{1,40}\\]\\(\\),([^;=]{0,90}\\(\\),this[^=]{0,90}=null){11})([^,])",
       "replacement": "$1\n ;    this._toggle3d.dispose();\n    this._toggle3d \u003d null;\n    this._toggle3d_ai.dispose();\n    this._toggle3d_ai \u003d null; $3"
     },
     {
@@ -99,7 +99,7 @@
     },
     {
       "id": "I",
-      "pattern": "(var[^\u003d]{0,19}\u003d[^\u003d]{0,29},[^\u003d]{0,39}\u003d[^\u003d]{0,99},[^\u003d]{0,99})(\u003d.{0,99}0x0.{0,99}0x0.{0,99}PIXI.{0,999}\\((0x1eb,-0x58|491,-88)\\);var [^\u003d]{0,99}\u003d)",
+      "pattern": "(_0x[0-9a-f]{2,8})(=_0x[0-9a-f]{2,8}\\[[^\\]]{1,50}\\]\\[[^\\]]{1,50}\\]\\(_0x[0-9a-f]{2,8}\\),[\\s\\S]{1,1600}?\\((?:0x1eb,-0x58|491,-88)\\);(?:(?:const|let|var) )?_0x[0-9a-f]{2,8}=)",
       "replacement": "\n $1  \u003d window.charar $2 window.charal \u003d \n"
     },
     {
