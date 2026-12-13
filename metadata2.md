@@ -554,6 +554,10 @@ precision highp float;
 #else
 precision mediump float;
 #endif
+const float compression = 1.0;
+const float dmin = 0.0;
+const float dmax = 1.0;
+
 uniform vec2 offset;
 
 uniform sampler2D uSampler;
@@ -589,10 +593,6 @@ float textureDepth16(vec2 coord)
     vec4 d = texture2D(displacementMap, mapCoordDepth(coord));
     return (d.r * 256.0 + d.g) / 257.0;
 }
-
-const float compression = 1.0;
-const float dmin = 0.0;
-const float dmax = 1.0;
 
 #define MAXSTEPS 600
 
