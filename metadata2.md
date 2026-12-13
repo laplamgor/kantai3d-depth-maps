@@ -549,10 +549,9 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     return { x: v1.x * s, y: v1.y * s };
   }
 
-  PIXI.DepthPerspectiveFilter = new PIXI.Filter(null, `#ifdef GL_FRAGMENT_PRECISION_HIGH
+  PIXI.DepthPerspectiveFilter = new PIXI.Filter(null, `precision mediump float;
+#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
-#else
-precision mediump float;
 #endif
 const float compression = 1.0;
 const float dmin = 0.0;
@@ -590,8 +589,25 @@ vec2 mapCoordDepth(vec2 coord)
 // 8-bit map, so older 8-bit assets keep working.
 float textureDepth16(vec2 coord)
 {
-    vec4 d = texture2D(displacementMap, mapCoordDepth(coord));
+    vec2 c = mapCoordDepth(coord);
+    if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0)
+    {
+        return dmin;
+    }
+    vec4 d = texture2D(displacementMap, c);
     return (d.r * 256.0 + d.g) / 257.0;
+}
+
+float samplePomDepth(vec2 p)
+{
+    // Only treat truly transparent pixels (alpha == 0) as empty space; keeping
+    // semi-transparent anti-aliased edge pixels (0 < a < 0.5) at their depth
+    // prevents them from detaching and rendering as a flat outline at depth 0.
+    if (texture2D(uSampler, p).a <= 0.004)
+    {
+        return dmin;
+    }
+    return clamp(textureDepth16(p), dmin, dmax);
 }
 
 #define MAXSTEPS 600
@@ -601,54 +617,80 @@ void main(void)
     float steps = min(float(MAXSTEPS), max(float(MAXSTEPS) * length(offset), 30.0));
     float aspect = dimensions.x / dimensions.y;
     vec2 scale2 =
-        vec2(scale * min(1.0, 1.0 / aspect), scale * min(1.0, aspect)) * vec2(1, -1);
+        vec2(scale * min(1.0, 1.0 / aspect), scale * min(1.0, aspect)) * vec2(1.0, -1.0);
     mat2 baseVector =
         mat2(vec2((0.5 - focus) * (offset) - (offset) / 2.0) * scale2,
              vec2((0.5 - focus) * (offset) + (offset) / 2.0) * scale2);
 
-    vec2 pos = (vTextureCoord);
+    vec2 pos = vTextureCoord;
     mat2 vector = baseVector;
 
     float dstep = compression / (steps - 1.0);
-    vec2 vstep = (vector[1] - vector[0]) / vec2((steps - 1.0));
+    vec2 vstep = (vector[1] - vector[0]) / vec2(steps - 1.0);
 
-    vec2 posSumLast = pos;
-    vec2 posSum = pos;
+    vec2 posSumLast = pos + vector[1];
+    vec2 posSum = posSumLast;
 
     float weigth = 1.0;
-    float dpos;
+    float dpos = 1.0;
     float dposLast = 1.0;
+    float depthLast = dmin;
+    float depthHit = dmin;
+    bool hit = false;
+    bool wasAbove = true;
+    float cliffThickness = dstep * 1.5;
 
     for (int i = 0; i < MAXSTEPS; ++i)
     {
-        if (float(i) > steps) break;
+        if (float(i) >= steps) break;
         vec2 vpos = pos + vector[1] - float(i) * vstep;
         dpos = 1.0 - float(i) * dstep;
-        float depth = textureDepth16(vpos);
-
-        if (texture2D(uSampler, vpos)[3] == 0.0)
-        {
-            depth = 0.0;
-        }
-
-        depth = clamp(depth, dmin, dmax);
+        float depth = samplePomDepth(vpos);
 
         if (dpos > depth)
         {
+            wasAbove = true;
             posSumLast = vpos;
+            depthLast = depth;
             dposLast = dpos;
         }
-        else
+        else if (wasAbove)
         {
-            posSum = vpos;
-            weigth = (depth - dposLast) / dstep;
-            break;
+            // Reject vertical silhouette cliffs entered from transparent space
+            // below the foreground surface so the 1 px outline does not smear.
+            if (depthLast <= 0.001 && (depth - dpos) > cliffThickness)
+            {
+                wasAbove = false;
+            }
+            else
+            {
+                posSum = vpos;
+                depthHit = depth;
+                weigth = (depth - dposLast) / dstep;
+                hit = true;
+                break;
+            }
         }
     }
 
-    float overshoot = clamp(weigth * 0.5 + 0.5, 0.0, 3.0);
-    vec2 coord = (posSum - posSumLast) * -overshoot + posSum;
-    gl_FragColor = texture2D(uSampler, coord);
+    if (!hit)
+    {
+        gl_FragColor = vec4(0.0);
+    }
+    else
+    {
+        float overshoot = clamp(weigth * 0.5 + 0.5, 0.0, 3.0);
+        vec2 coord = (posSum - posSumLast) * -overshoot + posSum;
+        vec4 col = texture2D(uSampler, coord);
+        if (depthHit <= 0.001 && col.a < 0.5)
+        {
+            gl_FragColor = vec4(0.0);
+        }
+        else
+        {
+            gl_FragColor = col;
+        }
+    }
 }`);
 
   PIXI.DepthPerspectiveFilter.apply = function (filterManager, input, output) {
