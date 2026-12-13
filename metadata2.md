@@ -628,17 +628,31 @@ void main(void)
     float dstep = compression / (steps - 1.0);
     vec2 vstep = (vector[1] - vector[0]) / vec2(steps - 1.0);
 
+    vec2 texelInCoord = vec2(max(textureScale, 0.0001)) / max(frameSize, vec2(1.0));
+    vec2 vstepTex = vstep / max(texelInCoord, vec2(0.000001));
+    float texelStep = length(vstepTex);
+    float tiltFactor = smoothstep(0.02, 0.45, length(offset));
+    vec2 backDirTex = texelStep > 0.0001 ? (vstepTex / texelStep) : vec2(0.0, 1.0);
+
     vec2 posSumLast = pos + vector[1];
+    vec2 posSumPrev = posSumLast;
     vec2 posSum = posSumLast;
 
     float weigth = 1.0;
     float dpos = 1.0;
     float dposLast = 1.0;
     float depthLast = dmin;
+    float depthPrev = dmin;
     float depthHit = dmin;
     bool hit = false;
     bool wasAbove = true;
     float cliffThickness = dstep * 1.5;
+
+    int cliffCount = 0;
+    vec2 cliffCoord0 = vec2(0.0);
+    float cliffAlpha0 = 0.0;
+    vec2 cliffCoord1 = vec2(0.0);
+    float cliffAlpha1 = 0.0;
 
     for (int i = 0; i < MAXSTEPS; ++i)
     {
@@ -649,6 +663,16 @@ void main(void)
 
         if (dpos > depth)
         {
+            if (!wasAbove)
+            {
+                posSumPrev = vpos;
+                depthPrev = depth;
+            }
+            else
+            {
+                posSumPrev = posSumLast;
+                depthPrev = depthLast;
+            }
             wasAbove = true;
             posSumLast = vpos;
             depthLast = depth;
@@ -661,36 +685,91 @@ void main(void)
             if (depthLast <= 0.001 && (depth - dpos) > cliffThickness)
             {
                 wasAbove = false;
+                continue;
             }
-            else
+
+            // Treat extreme internal depth cliffs as a semi-transparent layer
+            // sampled from the background side and continue tracing the ray
+            // behind the foreground surface.
+            if (depthLast > 0.001 && cliffCount < 2 && tiltFactor > 0.001)
             {
-                posSum = vpos;
-                depthHit = depth;
-                weigth = (depth - dposLast) / dstep;
-                hit = true;
-                break;
+                bool midCliffStep = (depthPrev > 0.001) && ((depthLast - depthPrev) > 0.025);
+                float floorDepth = midCliffStep ? depthPrev : depthLast;
+                vec2 cliffCenter = midCliffStep ? posSumPrev : posSumLast;
+
+                if ((depth - floorDepth) > 0.015)
+                {
+                    float aheadDepth = max(depth, samplePomDepth(vpos - backDirTex * texelInCoord * 2.5));
+                    float cliffJump = aheadDepth - floorDepth;
+                    float cliffSpan = (midCliffStep ? texelStep : 0.0) + max(texelStep, 1.0) + 2.5;
+                    float cliffSlope = cliffJump / cliffSpan;
+                    float cliffSeverity = tiltFactor * smoothstep(0.05, 0.16, cliffJump) * smoothstep(0.02, 0.055, cliffSlope);
+                    float aboveBottom = max(dposLast - floorDepth, 0.0);
+                    float fadeSpan = clamp(cliffJump, 0.06, 0.26);
+                    float tFade = clamp(aboveBottom / fadeSpan, 0.0, 1.0);
+                    float oneMinusT = 1.0 - tFade;
+                    float cliffFade = oneMinusT * oneMinusT * oneMinusT;
+                    float layerAlpha = mix(1.0, cliffFade, cliffSeverity);
+
+                    if (layerAlpha < 0.99)
+                    {
+                        if (layerAlpha > 0.005)
+                        {
+                            if (cliffCount == 0)
+                            {
+                                cliffCoord0 = cliffCenter;
+                                cliffAlpha0 = layerAlpha;
+                            }
+                            else
+                            {
+                                cliffCoord1 = cliffCenter;
+                                cliffAlpha1 = layerAlpha;
+                            }
+                            cliffCount++;
+                        }
+                        wasAbove = false;
+                        continue;
+                    }
+                }
             }
+
+            posSum = vpos;
+            depthHit = depth;
+            weigth = (depth - dposLast) / dstep;
+            hit = true;
+            break;
         }
     }
 
-    if (!hit)
+    vec4 accum = vec4(0.0);
+    float transmittance = 1.0;
+
+    if (cliffCount >= 1)
     {
-        gl_FragColor = vec4(0.0);
+        vec4 c0 = texture2D(uSampler, cliffCoord0);
+        accum += transmittance * c0 * cliffAlpha0;
+        transmittance *= (1.0 - c0.a * cliffAlpha0);
     }
-    else
+
+    if (cliffCount >= 2 && transmittance > 0.01)
+    {
+        vec4 c1 = texture2D(uSampler, cliffCoord1);
+        accum += transmittance * c1 * cliffAlpha1;
+        transmittance *= (1.0 - c1.a * cliffAlpha1);
+    }
+
+    if (hit && transmittance > 0.001)
     {
         float overshoot = clamp(weigth * 0.5 + 0.5, 0.0, 3.0);
         vec2 coord = (posSum - posSumLast) * -overshoot + posSum;
         vec4 col = texture2D(uSampler, coord);
-        if (depthHit <= 0.001 && col.a < 0.5)
+        if (!(depthHit <= 0.001 && col.a < 0.5))
         {
-            gl_FragColor = vec4(0.0);
-        }
-        else
-        {
-            gl_FragColor = col;
+            accum += transmittance * col;
         }
     }
+
+    gl_FragColor = accum;
 }`);
 
   PIXI.DepthPerspectiveFilter.apply = function (filterManager, input, output) {
