@@ -299,7 +299,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
 
     const url1 = window.displacementPath?.replace(
       SHIP_CG_REGEX,
-      'https://cdn.jsdelivr.net/gh/laplamgor/kantai3d-depth-maps@master/source/$1/$1_$2_v$4.png'
+      'https://kantai3d.com/dp2/$1_$2_v$4.png'
     );
     const url2 = window.displacementPath?.replace(
       SHIP_CG_REGEX,
@@ -549,7 +549,11 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     return { x: v1.x * s, y: v1.y * s };
   }
 
-  PIXI.DepthPerspectiveFilter = new PIXI.Filter(null, `precision mediump float;
+  PIXI.DepthPerspectiveFilter = new PIXI.Filter(null, `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
 uniform vec2 offset;
 
 uniform sampler2D uSampler;
@@ -577,15 +581,24 @@ vec2 mapCoordDepth(vec2 coord)
     return (coord * (frameSize) - filterAreaOffset - padding) / textureSize / textureScale;
 }
 
+// Depth is stored as 16 bits split across R (high byte) and G (low byte):
+// v16 = R*256 + G, normalised back to 0..1. R alone is still the coarse
+// 8-bit map, so older 8-bit assets keep working.
+float textureDepth16(vec2 coord)
+{
+    vec4 d = texture2D(displacementMap, mapCoordDepth(coord));
+    return (d.r * 256.0 + d.g) / 257.0;
+}
+
 const float compression = 1.0;
 const float dmin = 0.0;
 const float dmax = 1.0;
 
-#define MAXSTEPS 600.0
-float steps = max(MAXSTEPS * length(offset), 30.0);
+#define MAXSTEPS 600
 
 void main(void)
 {
+    float steps = min(float(MAXSTEPS), max(float(MAXSTEPS) * length(offset), 30.0));
     float aspect = dimensions.x / dimensions.y;
     vec2 scale2 =
         vec2(scale * min(1.0, 1.0 / aspect), scale * min(1.0, aspect)) * vec2(1, -1);
@@ -599,18 +612,19 @@ void main(void)
     float dstep = compression / (steps - 1.0);
     vec2 vstep = (vector[1] - vector[0]) / vec2((steps - 1.0));
 
-    vec2 posSumLast = vec2(0.0);
-    vec2 posSum = vec2(0.0);
+    vec2 posSumLast = pos;
+    vec2 posSum = pos;
 
     float weigth = 1.0;
     float dpos;
-    float dposLast;
+    float dposLast = 1.0;
 
-    for (float i = 0.0; i < MAXSTEPS; ++i)
+    for (int i = 0; i < MAXSTEPS; ++i)
     {
-        vec2 vpos = pos + vector[1] - i * vstep;
-        dpos = 1.0 - i * dstep;
-        float depth = texture2D(displacementMap, mapCoordDepth(vpos)).r;
+        if (float(i) > steps) break;
+        vec2 vpos = pos + vector[1] - float(i) * vstep;
+        dpos = 1.0 - float(i) * dstep;
+        float depth = textureDepth16(vpos);
 
         if (texture2D(uSampler, vpos)[3] == 0.0)
         {
@@ -630,11 +644,11 @@ void main(void)
             weigth = (depth - dposLast) / dstep;
             break;
         }
-    };
+    }
 
-    gl_FragColor = texture2D(
-                       uSampler,
-                       (posSum - posSumLast) * -clamp(weigth * 0.5 + 0.5, 0.0, 1.5) + posSum);
+    float overshoot = clamp(weigth * 0.5 + 0.5, 0.0, 3.0);
+    vec2 coord = (posSum - posSumLast) * -overshoot + posSum;
+    gl_FragColor = texture2D(uSampler, coord);
 }`);
 
   PIXI.DepthPerspectiveFilter.apply = function (filterManager, input, output) {
