@@ -27,7 +27,7 @@ Add Kantai3D toggle controls and labels inside the sound options panel.
 
 ```js
 {{1}}{{2}}{{3}}
-window.__k3d.createOptionsUI(window.sound_options, {{2}}),
+window.__k3d.createOptionsUI(window.sound_options, () => new {{2}}),
 ```
 
 ## patch: C
@@ -192,15 +192,15 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
   }
 
-  function createOptionsUI(soundOptions, ToggleClass) {
+  function createOptionsUI(soundOptions, createToggle) {
     const cfg = getConfig();
     if (cfg.enableFpsToggle) {
-      soundOptions._toggle120 = new ToggleClass();
+      soundOptions._toggle120 = createToggle();
       soundOptions._toggle120.position.set(-120, 85);
     }
-    soundOptions._toggle3d = new ToggleClass();
+    soundOptions._toggle3d = createToggle();
     soundOptions._toggle3d.position.set(-120, 150);
-    soundOptions._toggle3d_ai = new ToggleClass();
+    soundOptions._toggle3d_ai = createToggle();
     soundOptions._toggle3d_ai.position.set(-120, 215);
 
     soundOptions._toggle3d_text = new PIXI.Text(
@@ -251,12 +251,14 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
   }
 
   function saveOptions(sound) {
+    const target = sound || window.sound_options;
+    if (!target) return;
     const cfg = getConfig();
-    if (cfg.enableFpsToggle && sound._toggle120) {
-      setPref('is120Enabled', sound._toggle120.value);
+    if (cfg.enableFpsToggle && target._toggle120) {
+      setPref('is120Enabled', target._toggle120.value);
     }
-    setPref('isDepthEnabled', sound._toggle3d.value);
-    setPref('isDepthAiEnabled', sound._toggle3d_ai.value);
+    setPref('isDepthEnabled', target._toggle3d.value);
+    setPref('isDepthAiEnabled', target._toggle3d_ai.value);
     if (cfg.enableFpsToggle) {
       console.log(localStorage.getItem('kantai3d.is120Enabled'));
       createjs.Ticker.setFPS(getPref('is120Enabled') ? 120 : 60);
