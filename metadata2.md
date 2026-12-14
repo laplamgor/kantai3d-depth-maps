@@ -279,6 +279,9 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
   }
 
   function applyLoadedDepthMap() {
+    if (window.displacementSprite && window.displacementSprite.texture && window.displacementSprite.texture.baseTexture) {
+      window.displacementSprite.texture.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
+    }
     window.displacementFilter.uniforms.displacementMap = window.displacementSprite.texture;
     window.displacementFilter.uniforms.scale = 1.0;
     window.displacementFilter.uniforms.focus = 0.5;
@@ -289,7 +292,10 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     window.mousex1 = null;
     window.mousey1 = null;
     prepareJiggle(window.currentChara.texture, window.displacementSprite.texture);
-    window.displacementFilter.uniforms.displacementMap = window.jiggledDepthMapRT.texture;
+    window.displacementFilter.uniforms.displacementMap =
+      window.hasJiggle && window.jiggledDepthMapRT
+        ? window.jiggledDepthMapRT.texture
+        : (window.maskedDepthTex || window.displacementSprite.texture);
   }
 
   function onPortChara(chara) {
@@ -301,11 +307,6 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       SHIP_CG_REGEX,
       'https://kantai3d.com/dp2/$1_$2_v$4.png'
     );
-    const url2 = window.displacementPath?.replace(
-      SHIP_CG_REGEX,
-      'https://kantai3d.com/midas/$1_$2_v$4.png'
-    );
-    let triedUrl2 = false;
 
     if (cfg.enableFpsToggle) {
       createjs.Ticker.setFPS(getPref('is120Enabled') ? 120 : 60);
@@ -340,23 +341,10 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
         });
 
         window.displacementSprite.texture.baseTexture.on('error', function () {
-          if (!triedUrl2 && getPref('isDepthAiEnabled')) {
-            triedUrl2 = true;
-            loadDepthUrl(url2, targetChara);
-          }
           console.log(
             'The depth map for this secretary is not available. Please visit https://github.com/laplamgor/kantai3d to check the supported CG list and consider to contribute your own depth map.'
           );
         });
-
-        if (
-          !window.displacementSprite.texture.baseTexture.isLoading &&
-          !triedUrl2 &&
-          getPref('isDepthAiEnabled')
-        ) {
-          triedUrl2 = true;
-          loadDepthUrl(url2, targetChara);
-        }
       }
     };
 
@@ -382,47 +370,29 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     tempCanvas.height = depthImg.height;
     const tmCtx = tempCanvas.getContext('2d');
     tmCtx.drawImage(depthImg, 0, 0);
-    const dmData = tmCtx.getImageData(0, 0, depthImg.width, depthImg.height).data;
+    const tmImageData = tmCtx.getImageData(0, 0, depthImg.width, depthImg.height);
+    const dmData = tmImageData.data;
 
     window.jiggleMeshW = Math.ceil(baseMap.width / 10.0);
     window.jiggleMeshH = Math.ceil(baseMap.height / 10.0);
-
-    // Jiggled depth map mesh & render texture
-    window.jiggledDepthMapMesh = new PIXI.mesh.Plane(
-      window.displacementSprite.texture,
-      window.jiggleMeshW,
-      window.jiggleMeshH
-    );
-    window.jiggledDepthMapMesh.visible = false;
-
-    window.jiggledDepthMapRT = new PIXI.Sprite(
-      PIXI.RenderTexture.create(baseMap.width, baseMap.height)
-    );
-    window.jiggledDepthMapRT.visible = false;
-
-    window.jiggledBaseMapMesh = new PIXI.mesh.Plane(
-      baseMap,
-      window.jiggleMeshW,
-      window.jiggleMeshH
-    );
-
-    window.pixiApp.stage.addChild(window.jiggledDepthMapMesh);
-    window.pixiApp.stage.addChild(window.jiggledDepthMapRT);
-    window.currentChara.addChild(window.jiggledBaseMapMesh);
-
     window.gridW = baseMap.width / (window.jiggleMeshW - 1.0);
     window.gridH = baseMap.height / (window.jiggleMeshH - 1.0);
 
+    // Read original B-channel jiggle weights BEFORE overwriting B with the
+    // empty-space skip map below.
+    window.hasJiggle = false;
     for (let y = 0; y < window.jiggleMeshH; y++) {
       for (let x = 0; x < window.jiggleMeshW; x++) {
         window.jigglePositions.push({ x: window.gridW * x, y: y * window.gridH });
         window.jiggleVelocities.push({ x: 0, y: 0 });
         window.jiggleForces.push({ x: 0, y: 0 });
 
-        const pixelIdx =
-          (Math.floor(y * window.gridH) * baseMap.width + Math.floor(x * window.gridW)) * 4;
+        const sx = Math.min(Math.floor(x * window.gridW), depthImg.width - 1);
+        const sy = Math.min(Math.floor(y * window.gridH), depthImg.height - 1);
+        const pixelIdx = (sy * depthImg.width + sx) * 4;
         const r = dmData[pixelIdx + 0];
         const b = dmData[pixelIdx + 2];
+        if (b > 0) window.hasJiggle = true;
 
         window.damping.push(1.0 / ((b / 255.0) * 16.0 + 1));
         window.springiness.push(1.0 / ((b / 255.0) * 32.0 + 1));
@@ -430,6 +400,150 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
         window.jiggleStaticFlags.push(b == 0);
         window.jiggleMovement.push((r - 127.0) / 128.0);
       }
+    }
+
+    let maskedDepthTex = null;
+    window.depthRange = [0.0, 1.0];
+    window.depthSkipRadius = 0.0;
+    try {
+      if (baseMap && baseMap.baseTexture && baseMap.baseTexture.source) {
+        const bmCanvas = document.createElement('canvas');
+        bmCanvas.width = depthImg.width;
+        bmCanvas.height = depthImg.height;
+        const bmCtx = bmCanvas.getContext('2d');
+        const fr = baseMap.frame;
+        if (fr && fr.width > 0 && fr.height > 0) {
+          bmCtx.drawImage(
+            baseMap.baseTexture.source,
+            fr.x, fr.y, fr.width, fr.height,
+            0, 0, depthImg.width, depthImg.height
+          );
+        } else {
+          bmCtx.drawImage(baseMap.baseTexture.source, 0, 0, depthImg.width, depthImg.height);
+        }
+        const bmData = bmCtx.getImageData(0, 0, depthImg.width, depthImg.height).data;
+        const dw = depthImg.width;
+        const dh = depthImg.height;
+        const Rb = 6;
+        const gw = (dw + 3) >> 2;
+        const gh = (dh + 3) >> 2;
+        const grid = new Uint8Array(gw * gh);
+        let minD = 255;
+        let maxD = 0;
+
+        for (let y = 0; y < dh; y++) {
+          const gy = (y >> 2) * gw;
+          const rowOff = y * dw;
+          for (let x = 0; x < dw; x++) {
+            const i = (rowOff + x) * 4;
+            if (bmData[i + 3] <= 1) {
+              dmData[i] = 0;
+              dmData[i + 1] = 0;
+              continue;
+            }
+            const r = dmData[i];
+            const g = dmData[i + 1];
+            const v = (r === 0 && g === 0) ? 0 : Math.min(255, r + (g > 0 ? 1 : 0));
+            if (v > 0) {
+              if (r < minD) minD = r;
+              if (v > maxD) maxD = v;
+            }
+            const gi = gy + (x >> 2);
+            if (v > grid[gi]) grid[gi] = v;
+          }
+        }
+
+        const gRow = new Uint8Array(gw * gh);
+        const gMax = new Uint8Array(gw * gh);
+        const qIdx = new Int32Array(Math.max(gw, gh));
+        const qVal = new Uint8Array(Math.max(gw, gh));
+        for (let y = 0; y < gh; y++) {
+          const base = y * gw;
+          let hd = 0, tl = 0;
+          for (let x = 0; x < gw + Rb; x++) {
+            if (x < gw) {
+              const v = grid[base + x];
+              while (tl > hd && qVal[tl - 1] <= v) tl--;
+              qIdx[tl] = x;
+              qVal[tl] = v;
+              tl++;
+            }
+            const ox = x - Rb;
+            if (ox >= 0) {
+              while (hd < tl && qIdx[hd] < ox - Rb) hd++;
+              gRow[base + ox] = qVal[hd];
+            }
+          }
+        }
+        for (let x = 0; x < gw; x++) {
+          let hd = 0, tl = 0;
+          for (let y = 0; y < gh + Rb; y++) {
+            if (y < gh) {
+              const v = gRow[y * gw + x];
+              while (tl > hd && qVal[tl - 1] <= v) tl--;
+              qIdx[tl] = y;
+              qVal[tl] = v;
+              tl++;
+            }
+            const oy = y - Rb;
+            if (oy >= 0) {
+              while (hd < tl && qIdx[hd] < oy - Rb) hd++;
+              gMax[oy * gw + x] = qVal[hd];
+            }
+          }
+        }
+        for (let y = 0; y < dh; y++) {
+          const gy = (y >> 2) * gw;
+          const rowOff = y * dw;
+          for (let x = 0; x < dw; x++) {
+            dmData[(rowOff + x) * 4 + 2] = gMax[gy + (x >> 2)];
+          }
+        }
+
+        tmCtx.putImageData(tmImageData, 0, 0);
+        if (window.maskedDepthTex) {
+          try { window.maskedDepthTex.destroy(true); } catch (e) {}
+        }
+        maskedDepthTex = PIXI.Texture.fromCanvas(tempCanvas, PIXI.SCALE_MODES.NEAREST);
+        if (maskedDepthTex && maskedDepthTex.baseTexture) {
+          maskedDepthTex.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
+        }
+        window.maskedDepthTex = maskedDepthTex;
+        window.depthRange = maxD === 0 ? [0.0, 1.0] : [minD / 255.0, maxD / 255.0];
+        window.depthSkipRadius = window.hasJiggle ? 12.0 : (Rb * 4 - 4);
+      }
+    } catch (e) { /* ignore cross-origin source */ }
+
+    if (window.hasJiggle) {
+      // Jiggled depth map mesh & render texture
+      window.jiggledDepthMapMesh = new PIXI.mesh.Plane(
+        maskedDepthTex || window.displacementSprite.texture,
+        window.jiggleMeshW,
+        window.jiggleMeshH
+      );
+      window.jiggledDepthMapMesh.visible = false;
+
+      window.jiggledDepthMapRT = new PIXI.Sprite(
+        PIXI.RenderTexture.create(baseMap.width, baseMap.height, PIXI.SCALE_MODES.NEAREST)
+      );
+      if (window.jiggledDepthMapRT.texture && window.jiggledDepthMapRT.texture.baseTexture) {
+        window.jiggledDepthMapRT.texture.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
+      }
+      window.jiggledDepthMapRT.visible = false;
+
+      window.jiggledBaseMapMesh = new PIXI.mesh.Plane(
+        baseMap,
+        window.jiggleMeshW,
+        window.jiggleMeshH
+      );
+
+      window.pixiApp.stage.addChild(window.jiggledDepthMapMesh);
+      window.pixiApp.stage.addChild(window.jiggledDepthMapRT);
+      window.currentChara.addChild(window.jiggledBaseMapMesh);
+    } else {
+      window.jiggledDepthMapMesh = null;
+      window.jiggledDepthMapRT = null;
+      window.jiggledBaseMapMesh = null;
     }
 
     window.Mx = null;
@@ -522,31 +636,20 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     const distanceOrigin = (x2 - x1) * window.gridW + (y2 - y1) * window.gridH;
     const p1 = window.jigglePositions[idx1];
     const p2 = window.jigglePositions[idx2];
+    const dx = p1.x - p2.x;
+    const dy = p1.y - p2.y;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    if (distance <= 1e-6) {
+      return;
+    }
 
-    const distance = len(sub(p1, p2));
-    const springiness = (window.springiness[idx1] + window.springiness[idx2]) / 2;
-    const springForce = springiness * (distanceOrigin - distance);
-    const frcToAdd = tim(normalize(sub(p1, p2)), springForce);
+    const springiness = (window.springiness[idx1] + window.springiness[idx2]) * 0.5;
+    const springForce = (springiness * (distanceOrigin - distance)) / distance;
+    const fx = dx * springForce;
+    const fy = dy * springForce;
 
-    addForce(x1, y1, frcToAdd.x, frcToAdd.y);
-    addForce(x2, y2, -frcToAdd.x, -frcToAdd.y);
-  }
-
-  function len(v) {
-    return Math.sqrt(v.x * v.x + v.y * v.y);
-  }
-
-  function normalize(v) {
-    const l = len(v);
-    return { x: v.x / l, y: v.y / l };
-  }
-
-  function sub(v1, v2) {
-    return { x: v1.x - v2.x, y: v1.y - v2.y };
-  }
-
-  function tim(v1, s) {
-    return { x: v1.x * s, y: v1.y * s };
+    addForce(x1, y1, fx, fy);
+    addForce(x2, y2, -fx, -fy);
   }
 
   PIXI.DepthPerspectiveFilter = new PIXI.Filter(null, `precision mediump float;
@@ -578,167 +681,251 @@ uniform vec4 dimensions;
 uniform vec2 mapDimensions;
 uniform float scale;
 uniform float focus;
-
-vec2 mapCoordDepth(vec2 coord)
-{
-    return (coord * (frameSize) - filterAreaOffset - padding) / textureSize / textureScale;
-}
+uniform float skipRadius;
+uniform vec2 depthRange;
 
 // Depth is stored as 16 bits split across R (high byte) and G (low byte):
-// v16 = R*256 + G, normalised back to 0..1. R alone is still the coarse
-// 8-bit map, so older 8-bit assets keep working.
-float textureDepth16(vec2 coord)
+// v16 = R*256 + G, normalised back to 0..1.
+float sampleDepthUv(vec2 c)
 {
-    vec2 c = mapCoordDepth(coord);
     if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0)
     {
         return dmin;
     }
     vec4 d = texture2D(displacementMap, c);
-    return (d.r * 256.0 + d.g) / 257.0;
+    return clamp((d.r * 256.0 + d.g) / 257.0, dmin, dmax);
 }
 
-float samplePomDepth(vec2 p)
+// Returns vec2(exactDepth16, conservativeBlockMax) in a single texture read.
+vec2 sampleDepthAndMaxUv(vec2 c)
 {
-    // Only treat truly transparent pixels (alpha == 0) as empty space; keeping
-    // semi-transparent anti-aliased edge pixels (0 < a < 0.5) at their depth
-    // prevents them from detaching and rendering as a flat outline at depth 0.
-    if (texture2D(uSampler, p).a <= 0.004)
+    if (c.x <= 0.0 || c.x >= 1.0 || c.y <= 0.0 || c.y >= 1.0)
     {
-        return dmin;
+        return vec2(dmin, dmax);
     }
-    return clamp(textureDepth16(p), dmin, dmax);
+    vec4 d = texture2D(displacementMap, c);
+    return vec2(clamp((d.r * 256.0 + d.g) / 257.0, dmin, dmax), d.b);
 }
 
-#define MAXSTEPS 600
+float refineCliffDepthUv(vec2 uvStart, vec2 uvDelta, float t0, float t1)
+{
+    float d0 = 1.0 - t0 * compression;
+    float d1 = 1.0 - t1 * compression;
+    for (int j = 0; j < 5; ++j)
+    {
+        float tm = 0.5 * (t0 + t1);
+        float dm = 0.5 * (d0 + d1);
+        if (dm > sampleDepthUv(uvStart - tm * uvDelta))
+        {
+            t0 = tm;
+            d0 = dm;
+        }
+        else
+        {
+            t1 = tm;
+            d1 = dm;
+        }
+    }
+    return 0.5 * (d0 + d1);
+}
+
+#define MAXITERS 256
 
 void main(void)
 {
-    float steps = min(float(MAXSTEPS), max(float(MAXSTEPS) * length(offset), 30.0));
+    float offLen = length(offset);
+    if (offLen < 0.0005)
+    {
+        gl_FragColor = texture2D(uSampler, vTextureCoord);
+        return;
+    }
+
     float aspect = dimensions.x / dimensions.y;
     vec2 scale2 =
         vec2(scale * min(1.0, 1.0 / aspect), scale * min(1.0, aspect)) * vec2(1.0, -1.0);
-    mat2 baseVector =
-        mat2(vec2((0.5 - focus) * (offset) - (offset) / 2.0) * scale2,
-             vec2((0.5 - focus) * (offset) + (offset) / 2.0) * scale2);
+    vec2 vec0 = ((0.5 - focus) * offset - offset * 0.5) * scale2;
+    vec2 vec1 = ((0.5 - focus) * offset + offset * 0.5) * scale2;
 
-    vec2 pos = vTextureCoord;
-    mat2 vector = baseVector;
+    vec2 coordStart = vTextureCoord + vec1;
+    vec2 coordDelta = vec1 - vec0;
 
-    float dstep = compression / (steps - 1.0);
-    vec2 vstep = (vector[1] - vector[0]) / vec2(steps - 1.0);
+    vec2 invTexScale = 1.0 / max(textureSize * textureScale, vec2(1.0));
+    vec2 uvStart = (coordStart * frameSize - filterAreaOffset - padding) * invTexScale;
+    vec2 uvDelta = (coordDelta * frameSize) * invTexScale;
 
-    vec2 texelInCoord = vec2(max(textureScale, 0.0001)) / max(frameSize, vec2(1.0));
-    vec2 vstepTex = vstep / max(texelInCoord, vec2(0.000001));
-    float texelStep = length(vstepTex);
-    float tiltFactor = smoothstep(0.02, 0.45, length(offset));
-    vec2 backDirTex = texelStep > 0.0001 ? (vstepTex / texelStep) : vec2(0.0, 1.0);
+    vec2 invD = vec2(
+        abs(uvDelta.x) > 1e-6 ? (-1.0 / uvDelta.x) : 1e6,
+        abs(uvDelta.y) > 1e-6 ? (-1.0 / uvDelta.y) : 1e6
+    );
+    vec2 t0 = (vec2(0.0) - uvStart) * invD;
+    vec2 t1 = (vec2(1.0) - uvStart) * invD;
+    vec2 tMinV = min(t0, t1);
+    vec2 tMaxV = max(t0, t1);
+    float tEnter = max(0.0, max(tMinV.x, tMinV.y));
+    float tExit = min(1.0, min(tMaxV.x, tMaxV.y));
 
-    vec2 posSumLast = pos + vector[1];
-    vec2 posSumPrev = posSumLast;
-    vec2 posSum = posSumLast;
+    vec2 rayTex = uvDelta * textureSize;
+    float rayTexLen = length(rayTex);
+    float targetTexStep = max(1.5, 0.9 / max(textureScale, 0.25));
+    float fineSteps = min(skipRadius > 0.5 ? 400.0 : float(MAXITERS), max(rayTexLen / targetTexStep, 24.0));
+    float dstep = compression / max(fineSteps - 1.0, 1.0);
+
+    float dRangeMin = depthRange.y > 0.001 ? depthRange.x : 0.0;
+    float dRangeMax = depthRange.y > 0.001 ? depthRange.y : 1.0;
+    tEnter = max(tEnter, max(0.0, 1.0 - dRangeMax - 0.005));
+    tExit = min(tExit, min(1.0, 1.0 - dRangeMin + dstep * 2.0 + 0.01));
+
+    if (tEnter > tExit)
+    {
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+
+    float spanT = max(tExit - tEnter, 0.0001);
+    dstep = max(dstep, spanT / float(MAXITERS - 3));
+    float tstep = dstep;
+    float texelStep = rayTexLen * tstep;
+    float tiltFactor = smoothstep(0.02, 0.45, offLen);
+    vec2 invTexSize = 1.0 / max(textureSize, vec2(1.0));
+    vec2 backDirUv = (rayTexLen > 0.0001 ? (rayTex / rayTexLen) : vec2(0.0, 1.0)) * invTexSize;
+
+    float t = tEnter;
+    float maxAxisTex = max(abs(rayTex.x), abs(rayTex.y));
+    float maxJumpT = (skipRadius > 0.5 && maxAxisTex > 0.5) ? (skipRadius / maxAxisTex) : 0.0;
+
+    float tLast = t;
+    float tPrev = t;
+    float tHit = t;
 
     float weigth = 1.0;
-    float dpos = 1.0;
-    float dposLast = 1.0;
+    float dpos = 1.0 - t * compression;
+    float dposLast = dpos;
     float depthLast = dmin;
     float depthPrev = dmin;
     float depthHit = dmin;
     bool hit = false;
     bool wasAbove = true;
+    bool justSkipped = false;
     float cliffThickness = dstep * 1.5;
 
     int cliffCount = 0;
-    vec2 cliffCoord0 = vec2(0.0);
+    float cliffT0 = 0.0;
     float cliffAlpha0 = 0.0;
-    vec2 cliffCoord1 = vec2(0.0);
+    float cliffT1 = 0.0;
     float cliffAlpha1 = 0.0;
 
-    for (int i = 0; i < MAXSTEPS; ++i)
+    // Zero continue statements in the loop to avoid ANGLE/D3D11 fxc miscompilation.
+    for (int i = 0; i < MAXITERS; ++i)
     {
-        if (float(i) >= steps) break;
-        vec2 vpos = pos + vector[1] - float(i) * vstep;
-        dpos = 1.0 - float(i) * dstep;
-        float depth = samplePomDepth(vpos);
+        if (t > tExit + 0.0001) break;
+        bool atEnd = (t >= tExit - 0.0001);
+        vec2 vposUv = uvStart - t * uvDelta;
+        dpos = 1.0 - t * compression;
+        vec2 dm = sampleDepthAndMaxUv(vposUv);
+        float depth = dm.x;
 
-        if (dpos > depth)
+        float dtSkip = min(maxJumpT, dpos - (dm.y + 0.005));
+        if (wasAbove && maxJumpT > tstep && dtSkip > tstep * 1.5)
         {
-            if (!wasAbove)
+            tPrev = t;
+            depthPrev = depth;
+            tLast = t;
+            depthLast = depth;
+            dposLast = dpos;
+            justSkipped = true;
+            t += dtSkip;
+        }
+        else if (dpos > depth)
+        {
+            if (!wasAbove || justSkipped)
             {
-                posSumPrev = vpos;
+                tPrev = t;
                 depthPrev = depth;
             }
             else
             {
-                posSumPrev = posSumLast;
+                tPrev = tLast;
                 depthPrev = depthLast;
             }
             wasAbove = true;
-            posSumLast = vpos;
+            justSkipped = false;
+            tLast = t;
             depthLast = depth;
             dposLast = dpos;
+            t += tstep;
         }
         else if (wasAbove)
         {
-            // Reject vertical silhouette cliffs entered from transparent space
-            // below the foreground surface so the 1 px outline does not smear.
+            bool passed = false;
+
             if (depthLast <= 0.001 && (depth - dpos) > cliffThickness)
             {
                 wasAbove = false;
-                continue;
+                passed = true;
             }
 
-            // Treat extreme internal depth cliffs as a semi-transparent layer
-            // sampled from the background side and continue tracing the ray
-            // behind the foreground surface.
-            if (depthLast > 0.001 && cliffCount < 2 && tiltFactor > 0.001)
+            if (!passed && depthLast > 0.001 && cliffCount < 2 && tiltFactor > 0.001)
             {
-                bool midCliffStep = (depthPrev > 0.001) && ((depthLast - depthPrev) > 0.025);
+                bool midCliffStep = (depthPrev > 0.001) && ((depthLast - depthPrev) > 0.025) && ((depth - depthLast) > 0.015);
                 float floorDepth = midCliffStep ? depthPrev : depthLast;
-                vec2 cliffCenter = midCliffStep ? posSumPrev : posSumLast;
+                float cliffT = midCliffStep ? tPrev : tLast;
 
                 if ((depth - floorDepth) > 0.015)
                 {
-                    float aheadDepth = max(depth, samplePomDepth(vpos - backDirTex * texelInCoord * 2.5));
+                    float aheadDepth = max(depth, sampleDepthUv(vposUv - backDirUv * 2.5));
                     float cliffJump = aheadDepth - floorDepth;
                     float cliffSpan = (midCliffStep ? texelStep : 0.0) + max(texelStep, 1.0) + 2.5;
                     float cliffSlope = cliffJump / cliffSpan;
                     float cliffSeverity = tiltFactor * smoothstep(0.05, 0.16, cliffJump) * smoothstep(0.02, 0.055, cliffSlope);
-                    float aboveBottom = max(dposLast - floorDepth, 0.0);
-                    float fadeSpan = clamp(cliffJump, 0.06, 0.26);
-                    float tFade = clamp(aboveBottom / fadeSpan, 0.0, 1.0);
-                    float oneMinusT = 1.0 - tFade;
-                    float cliffFade = oneMinusT * oneMinusT * oneMinusT;
-                    float layerAlpha = mix(1.0, cliffFade, cliffSeverity);
-
-                    if (layerAlpha < 0.99)
+                    float dCross = refineCliffDepthUv(uvStart, uvDelta, tLast, t);
+                    bool hitWall = (dCross < depth - 0.003) || ((aheadDepth - depth) > 0.05 && (aheadDepth - dCross) > 0.05);
+                    if (hitWall)
                     {
-                        if (layerAlpha > 0.005)
+                        float aboveBottom = max(dCross - floorDepth, 0.0);
+                        float fadeSpan = clamp(cliffJump, 0.06, 0.26);
+                        float tFade = clamp(aboveBottom / fadeSpan, 0.0, 1.0);
+                        float oneMinusT = 1.0 - tFade;
+                        float cliffFade = oneMinusT * oneMinusT * oneMinusT;
+                        float layerAlpha = mix(1.0, cliffFade, cliffSeverity);
+
+                        if (layerAlpha < 0.99)
                         {
-                            if (cliffCount == 0)
+                            if (layerAlpha > 0.005)
                             {
-                                cliffCoord0 = cliffCenter;
-                                cliffAlpha0 = layerAlpha;
+                                if (cliffCount == 0)
+                                {
+                                    cliffT0 = cliffT;
+                                    cliffAlpha0 = layerAlpha;
+                                }
+                                else
+                                {
+                                    cliffT1 = cliffT;
+                                    cliffAlpha1 = layerAlpha;
+                                }
+                                cliffCount++;
                             }
-                            else
-                            {
-                                cliffCoord1 = cliffCenter;
-                                cliffAlpha1 = layerAlpha;
-                            }
-                            cliffCount++;
+                            wasAbove = false;
+                            passed = true;
                         }
-                        wasAbove = false;
-                        continue;
                     }
                 }
             }
 
-            posSum = vpos;
-            depthHit = depth;
-            weigth = (depth - dposLast) / dstep;
-            hit = true;
-            break;
+            if (!passed)
+            {
+                tHit = t;
+                depthHit = depth;
+                weigth = (depth - dposLast) / dstep;
+                hit = true;
+                break;
+            }
+            t += tstep * 2.0;
         }
+        else
+        {
+            t += tstep * 2.0;
+        }
+        if (!atEnd && t > tExit) t = tExit;
     }
 
     vec4 accum = vec4(0.0);
@@ -746,14 +933,14 @@ void main(void)
 
     if (cliffCount >= 1)
     {
-        vec4 c0 = texture2D(uSampler, cliffCoord0);
+        vec4 c0 = texture2D(uSampler, coordStart - cliffT0 * coordDelta);
         accum += transmittance * c0 * cliffAlpha0;
         transmittance *= (1.0 - c0.a * cliffAlpha0);
     }
 
     if (cliffCount >= 2 && transmittance > 0.01)
     {
-        vec4 c1 = texture2D(uSampler, cliffCoord1);
+        vec4 c1 = texture2D(uSampler, coordStart - cliffT1 * coordDelta);
         accum += transmittance * c1 * cliffAlpha1;
         transmittance *= (1.0 - c1.a * cliffAlpha1);
     }
@@ -761,8 +948,8 @@ void main(void)
     if (hit && transmittance > 0.001)
     {
         float overshoot = clamp(weigth * 0.5 + 0.5, 0.0, 3.0);
-        vec2 coord = (posSum - posSumLast) * -overshoot + posSum;
-        vec4 col = texture2D(uSampler, coord);
+        float tCoord = tHit - overshoot * (tHit - tLast);
+        vec4 col = texture2D(uSampler, coordStart - tCoord * coordDelta);
         if (!(depthHit <= 0.001 && col.a < 0.5))
         {
             accum += transmittance * col;
@@ -770,7 +957,10 @@ void main(void)
     }
 
     gl_FragColor = accum;
-}`);
+}`, {
+    depthRange: [0.0, 1.0],
+    skipRadius: 0.0
+  });
 
   PIXI.DepthPerspectiveFilter.apply = function (filterManager, input, output) {
     if (typeof window.kantai3dInterface !== 'undefined') {
@@ -794,83 +984,96 @@ void main(void)
       1: Math.min(window.currentChara.worldTransform.ty, 0.0)
     };
 
+    this.uniforms.depthRange = window.depthRange || [0.0, 1.0];
+    this.uniforms.skipRadius = window.depthSkipRadius || 0.0;
+
     if (typeof window.kantai3dInterface === 'undefined') {
       updateMouseParallax();
     }
 
-    const vertices = window.jiggledBaseMapMesh.vertices;
-    const vertices2 = window.jiggledDepthMapMesh.vertices;
+    if (
+      window.hasJiggle &&
+      window.jiggledBaseMapMesh &&
+      window.jiggledDepthMapMesh &&
+      window.jiggledDepthMapRT
+    ) {
+      const vertices = window.jiggledBaseMapMesh.vertices;
+      const vertices2 = window.jiggledDepthMapMesh.vertices;
 
-    const newMx = window.displacementFilter.uniforms.offset[0];
-    const newMy = window.displacementFilter.uniforms.offset[1];
+      const newMx = window.displacementFilter.uniforms.offset[0];
+      const newMy = window.displacementFilter.uniforms.offset[1];
 
-    const baseMap = window.currentChara.texture;
-    const depthMap = window.displacementSprite.texture;
-    if (baseMap && baseMap.baseTexture && depthMap && depthMap.baseTexture) {
-      window.My2 = window.My;
-      window.Mx2 = window.Mx;
-      window.My = newMy;
-      window.Mx = newMx;
-
-      for (let y = 0; y < window.jiggleMeshH; y++) {
-        for (let x = 0; x < window.jiggleMeshW; x++) {
-          resetForce(x, y);
-        }
-      }
-
-      if (
-        window.Mx &&
-        window.My &&
-        window.Mx2 &&
-        window.My2 &&
-        newMx != -999999 &&
-        window.Mx != -999999 &&
-        window.Mx2 != -999999
-      ) {
-        const aX = (window.Mx2 - window.Mx) - (window.Mx - newMx);
-        const aY = (window.My2 - window.My) - (window.My - newMy);
+      const baseMap = window.currentChara.texture;
+      const depthMap = window.displacementSprite.texture;
+      if (baseMap && baseMap.baseTexture && depthMap && depthMap.baseTexture) {
+        window.My2 = window.My;
+        window.Mx2 = window.Mx;
+        window.My = newMy;
+        window.Mx = newMx;
 
         for (let y = 0; y < window.jiggleMeshH; y++) {
           for (let x = 0; x < window.jiggleMeshW; x++) {
-            const idx = y * window.jiggleMeshW + x;
-            const m = window.jiggleMovement[idx];
-            window.jiggleForces[idx].x += aX * m * -50;
-            window.jiggleForces[idx].y += aY * m * 50;
+            resetForce(x, y);
           }
+        }
+
+        if (
+          window.Mx &&
+          window.My &&
+          window.Mx2 &&
+          window.My2 &&
+          newMx != -999999 &&
+          window.Mx != -999999 &&
+          window.Mx2 != -999999
+        ) {
+          const aX = (window.Mx2 - window.Mx) - (window.Mx - newMx);
+          const aY = (window.My2 - window.My) - (window.My - newMy);
+
+          for (let y = 0; y < window.jiggleMeshH; y++) {
+            for (let x = 0; x < window.jiggleMeshW; x++) {
+              const idx = y * window.jiggleMeshW + x;
+              const m = window.jiggleMovement[idx];
+              window.jiggleForces[idx].x += aX * m * -50;
+              window.jiggleForces[idx].y += aY * m * 50;
+            }
+          }
+        }
+
+        for (let y = 0; y < window.jiggleMeshH; y++) {
+          for (let x = 0; x < window.jiggleMeshW; x++) {
+            if (x != 0) {
+              springUpdate(x - 1, y, x, y);
+            }
+            if (y != 0) {
+              springUpdate(x, y - 1, x, y);
+            }
+          }
+        }
+
+        for (let y = 0; y < window.jiggleMeshH; y++) {
+          for (let x = 0; x < window.jiggleMeshW; x++) {
+            addDampingForce(x, y);
+            update(x, y);
+          }
+        }
+
+        for (let i = 0; i < window.jigglePositions.length; i++) {
+          const pos = window.jigglePositions[i];
+          vertices[i * 2] = Math.min(Math.max(pos.x, 0), baseMap.width);
+          vertices[i * 2 + 1] = Math.min(Math.max(pos.y, 0), baseMap.height);
+
+          vertices2[i * 2] = vertices[i * 2];
+          vertices2[i * 2 + 1] = vertices[i * 2 + 1];
         }
       }
 
-      for (let y = 0; y < window.jiggleMeshH; y++) {
-        for (let x = 0; x < window.jiggleMeshW; x++) {
-          if (x != 0) {
-            springUpdate(x - 1, y, x, y);
-          }
-          if (y != 0) {
-            springUpdate(x, y - 1, x, y);
-          }
-        }
-      }
-
-      for (let y = 0; y < window.jiggleMeshH; y++) {
-        for (let x = 0; x < window.jiggleMeshW; x++) {
-          addDampingForce(x, y);
-          update(x, y);
-        }
-      }
-
-      for (let i = 0; i < window.jigglePositions.length; i++) {
-        const pos = window.jigglePositions[i];
-        vertices[i * 2] = Math.min(Math.max(pos.x, 0), baseMap.width);
-        vertices[i * 2 + 1] = Math.min(Math.max(pos.y, 0), baseMap.height);
-
-        vertices2[i * 2] = vertices[i * 2];
-        vertices2[i * 2 + 1] = vertices[i * 2 + 1];
-      }
+      window.jiggledDepthMapMesh.visible = true;
+      window.pixiApp.renderer.render(window.jiggledDepthMapMesh, window.jiggledDepthMapRT.texture);
+      window.jiggledDepthMapMesh.visible = false;
+      this.uniforms.displacementMap = window.jiggledDepthMapRT.texture;
+    } else {
+      this.uniforms.displacementMap = window.maskedDepthTex || window.displacementSprite.texture;
     }
-
-    window.jiggledDepthMapMesh.visible = true;
-    window.pixiApp.renderer.render(window.jiggledDepthMapMesh, window.jiggledDepthMapRT.texture);
-    window.jiggledDepthMapMesh.visible = false;
 
     filterManager.applyFilter(this, input, output);
   };
