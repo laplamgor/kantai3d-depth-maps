@@ -957,10 +957,7 @@ void main(void)
     }
 
     gl_FragColor = accum;
-}`, {
-    depthRange: [0.0, 1.0],
-    skipRadius: 0.0
-  });
+}`);
 
   PIXI.DepthPerspectiveFilter.apply = function (filterManager, input, output) {
     if (typeof window.kantai3dInterface !== 'undefined') {
