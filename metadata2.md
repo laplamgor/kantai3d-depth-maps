@@ -552,46 +552,142 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     window.My2 = null;
   }
 
-  function refreshGyroData() {
-    if (
-      window.displacementFilter &&
-      window.displacementFilter.uniforms &&
-      window.displacementFilter.uniforms.offset
-    ) {
-      window.displacementFilter.uniforms.offset[0] = window.kantai3dInterface.getX();
-      window.displacementFilter.uniforms.offset[1] = window.kantai3dInterface.getY();
+  const MAX_TILT_OFFSET = 0.5;
+
+  function resetParallaxTracking() {
+    window.mousex1 = null;
+    window.mousey1 = null;
+    window.Mx = null;
+    window.My = null;
+    window.Mx2 = null;
+    window.My2 = null;
+  }
+
+  function bindParallaxListeners() {
+    if (window.__k3dInputListenersBound) return;
+    window.__k3dInputListenersBound = true;
+    window.addEventListener('blur', resetParallaxTracking);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) resetParallaxTracking();
+      });
+      document.addEventListener('mouseleave', function () {
+        window.mouseoutside = true;
+        resetParallaxTracking();
+      });
+      document.addEventListener('mouseenter', function () {
+        window.mouseoutside = false;
+        resetParallaxTracking();
+      });
     }
+  }
+  bindParallaxListeners();
+
+  function clampTiltTarget(x, y) {
+    const len = Math.hypot(x, y);
+    if (len > MAX_TILT_OFFSET) {
+      const s = MAX_TILT_OFFSET / len;
+      return [x * s, y * s];
+    }
+    return [x, y];
+  }
+
+  function applySmoothedOffset(targetX, targetY, rawDt) {
+    if (
+      !window.displacementFilter ||
+      !window.displacementFilter.uniforms ||
+      !window.displacementFilter.uniforms.offset
+    ) {
+      return;
+    }
+
+    const [tx, ty] = clampTiltTarget(targetX, targetY);
+    const prev = window.displacementFilter.uniforms.offset;
+    const curX = Number.isFinite(prev[0]) ? prev[0] : 0.0;
+    const curY = Number.isFinite(prev[1]) ? prev[1] : 0.0;
+
+    const dtClamped = Math.min(Math.max(rawDt || 16, 1), 50);
+    const alpha = 1.0 - Math.exp(-dtClamped / 65.0);
+    let stepX = (tx - curX) * alpha;
+    let stepY = (ty - curY) * alpha;
+    const stepLen = Math.hypot(stepX, stepY);
+    const maxStep = 1.8 * (dtClamped / 1000.0);
+    if (stepLen > maxStep && stepLen > 1e-6) {
+      const s = maxStep / stepLen;
+      stepX *= s;
+      stepY *= s;
+    }
+
+    window.displacementFilter.uniforms.offset = clampTiltTarget(curX + stepX, curY + stepY);
+  }
+
+  function refreshGyroData() {
+    const now = Date.now();
+    const rawDt = window.gyrot ? now - window.gyrot : 16;
+    window.gyrot = now;
+    if (rawDt > 100) {
+      window.Mx = null;
+      window.My = null;
+      window.Mx2 = null;
+      window.My2 = null;
+    }
+
+    const tx = Number(window.kantai3dInterface.getX()) || 0;
+    const ty = Number(window.kantai3dInterface.getY()) || 0;
+    applySmoothedOffset(tx, ty, rawDt);
   }
 
   function updateMouseParallax() {
+    const now = Date.now();
+    const rawDt = window.mouset ? now - window.mouset : 16;
     const mousex2 = window.pixiApp.renderer.plugins.interaction.mouse.global.x;
     const mousey2 = window.pixiApp.renderer.plugins.interaction.mouse.global.y;
 
-    if (!window.mouseoutside) {
-      if (!window.mousex1) window.mousex1 = mousex2;
-      if (!window.mousey1) window.mousey1 = mousey2;
+    if (window.mousex == null) window.mousex = 0;
+    if (window.mousey == null) window.mousey = 0;
 
-      if (!window.mousex) window.mousex = 0;
-      if (!window.mousey) window.mousey = 0;
-      if (!window.mouset) window.mouset = Date.now();
-
-      window.mousex += (mousex2 - window.mousex1) * (Date.now() - window.mouset);
-      window.mousey += (mousey2 - window.mousey1) * (Date.now() - window.mouset);
-
+    if (rawDt > 100) {
       window.mousex1 = mousex2;
       window.mousey1 = mousey2;
+      window.Mx = null;
+      window.My = null;
+      window.Mx2 = null;
+      window.My2 = null;
+      if (rawDt > 500) {
+        window.mousex = 0;
+        window.mousey = 0;
+      }
+    } else if (!window.mouseoutside) {
+      if (window.mousex1 == null || window.mousey1 == null) {
+        window.mousex1 = mousex2;
+        window.mousey1 = mousey2;
+      } else {
+        let dx = mousex2 - window.mousex1;
+        let dy = mousey2 - window.mousey1;
+        if (Math.hypot(dx, dy) > 250) {
+          dx = 0;
+          dy = 0;
+        } else {
+          dx = Math.max(-80, Math.min(80, dx));
+          dy = Math.max(-80, Math.min(80, dy));
+        }
+        window.mousex = Math.max(-6000, Math.min(6000, window.mousex + dx * 16.67));
+        window.mousey = Math.max(-6000, Math.min(6000, window.mousey + dy * 16.67));
+        window.mousex1 = mousex2;
+        window.mousey1 = mousey2;
+      }
     }
 
     const flip =
       (window.currentChara.transform.position.x - window.portOffset) / window.portOffsetR - 0.5;
-    window.displacementFilter.uniforms.offset = [
-      flip * ((window.mousex / 1200.0) * 0.05) * 1.3,
-      0.02 * window.charasin - 0.01 + ((window.mousey / 720.0) * 0.05) * 0.6
-    ];
+    const targetX = flip * ((window.mousex / 1200.0) * 0.05) * 1.3;
+    const targetY = 0.02 * (window.charasin || 0) - 0.01 + ((window.mousey / 720.0) * 0.05) * 0.6;
+    applySmoothedOffset(targetX, targetY, rawDt);
 
-    window.mousex = window.mousex * Math.pow(0.9, (Date.now() - window.mouset) / 30.0);
-    window.mousey = window.mousey * Math.pow(0.9, (Date.now() - window.mouset) / 30.0);
-    window.mouset = Date.now();
+    const decay = Math.pow(0.9, Math.min(Math.max(rawDt, 0), 500) / 30.0);
+    window.mousex *= decay;
+    window.mousey *= decay;
+    window.mouset = now;
   }
 
   function resetForce(x, y) {
@@ -1023,8 +1119,8 @@ void main(void)
           window.Mx != -999999 &&
           window.Mx2 != -999999
         ) {
-          const aX = (window.Mx2 - window.Mx) - (window.Mx - newMx);
-          const aY = (window.My2 - window.My) - (window.My - newMy);
+          const aX = Math.max(-0.08, Math.min(0.08, (window.Mx2 - window.Mx) - (window.Mx - newMx)));
+          const aY = Math.max(-0.08, Math.min(0.08, (window.My2 - window.My) - (window.My - newMy)));
 
           for (let y = 0; y < window.jiggleMeshH; y++) {
             for (let x = 0; x < window.jiggleMeshW; x++) {
