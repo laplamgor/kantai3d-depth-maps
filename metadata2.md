@@ -160,12 +160,13 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     const enableFpsToggle =
       typeof external.enableFpsToggle === 'boolean' ? external.enableFpsToggle : !isGoto;
     const defaultText1 = enableFpsToggle
-      ? '120 FPS\n\nKantai3D V5.0\n\nPerspective 3D'
-      : 'Kantai3D v5.0\n\nPerspective 3D';
+      ? '120 FPS\n\nKantai3D V5.0\n\nCurrent CG 3D'
+      : 'Kantai3D v5.0\n\nCurrent CG 3D';
     const defaultText2 =
-      'Perspective 3D rotates the CG\n' +
-      'around its center in 3D space.\n' +
-      'Turn off for classic flat tilt.\n\n' +
+      'Toggle 3D for the latest CG\n' +
+      '(ID: {{cgId}}).\n' +
+      'Turn off to disable 3D for\n' +
+      'this CG only.\n\n' +
       'Changes apply immediately.';
 
     return {
@@ -191,6 +192,57 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
   }
 
+  const DISABLED_CG_STORAGE_KEY = 'kantai3d.disabledCgIds';
+
+  function extractCgId(path) {
+    if (!path) return null;
+    const match = /resources\/ship\/full[_dmg]*\/([0-9]+_[0-9]+)/.exec(path);
+    if (match) return match[1];
+    const fallback = /resources\/ship\/full[_dmg]*\/([^/.?]+)/.exec(path);
+    return fallback ? fallback[1] : null;
+  }
+
+  function getDisabledCgIds() {
+    let raw = '';
+    try {
+      raw = localStorage.getItem(DISABLED_CG_STORAGE_KEY) || '';
+    } catch (e) {
+      raw = window.__k3dDisabledCgIds || '';
+    }
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+
+  function saveDisabledCgIds(ids) {
+    const unique = Array.from(new Set(ids.filter((s) => s && s.length > 0)));
+    const csv = unique.join(',');
+    window.__k3dDisabledCgIds = csv;
+    try {
+      localStorage.setItem(DISABLED_CG_STORAGE_KEY, csv);
+    } catch (e) {}
+  }
+
+  function isCgDisabled(cgId) {
+    if (!cgId) return false;
+    return getDisabledCgIds().indexOf(cgId) !== -1;
+  }
+
+  function setCgDisabled(cgId, disabled) {
+    if (!cgId) return;
+    const list = getDisabledCgIds().filter((id) => id !== cgId);
+    if (disabled) {
+      list.push(cgId);
+    }
+    saveDisabledCgIds(list);
+  }
+
+  function formatText2(template) {
+    return String(template || '').replace(/\{\{cgId\}\}/g, window.currentCgId || '-');
+  }
+
   function createOptionsUI(soundOptions, createToggle) {
     const cfg = getConfig();
     if (cfg.enableFpsToggle) {
@@ -199,8 +251,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
     soundOptions._toggle3d = createToggle();
     soundOptions._toggle3d.position.set(-120, 150);
-    soundOptions._toggle3d_perspective = createToggle();
-    soundOptions._toggle3d_perspective.position.set(-120, 215);
+    soundOptions._toggle3d_cg = createToggle();
+    soundOptions._toggle3d_cg.position.set(-120, 215);
 
     soundOptions._toggle3d_text = new PIXI.Text(
       cfg.text1,
@@ -208,11 +260,11 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     );
     soundOptions._toggle3d_text.position.set(-360, cfg.enableFpsToggle ? 88 : 150);
 
-    soundOptions._toggle3d_perspective_text = new PIXI.Text(
-      cfg.text2,
+    soundOptions._toggle3d_cg_text = new PIXI.Text(
+      formatText2(cfg.text2),
       new PIXI.TextStyle({ fontFamily: 'Georgia', fontSize: 18, fill: '#ffffff' })
     );
-    soundOptions._toggle3d_perspective_text.position.set(-360, 290);
+    soundOptions._toggle3d_cg_text.position.set(-360, 290);
 
     soundOptions._toggle3d_bg = new PIXI.Graphics();
     soundOptions._toggle3d_bg
@@ -225,9 +277,9 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions.addChild(soundOptions._toggle120);
     }
     soundOptions.addChild(soundOptions._toggle3d);
-    soundOptions.addChild(soundOptions._toggle3d_perspective);
+    soundOptions.addChild(soundOptions._toggle3d_cg);
     soundOptions.addChild(soundOptions._toggle3d_text);
-    soundOptions.addChild(soundOptions._toggle3d_perspective_text);
+    soundOptions.addChild(soundOptions._toggle3d_cg_text);
   }
 
   function initOptionsUI(soundOptions) {
@@ -235,7 +287,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions._toggle120.initialize();
     }
     soundOptions._toggle3d.initialize();
-    soundOptions._toggle3d_perspective.initialize();
+    soundOptions._toggle3d_cg.initialize();
   }
 
   function disposeOptionsUI(soundOptions) {
@@ -245,8 +297,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
     soundOptions._toggle3d.dispose();
     soundOptions._toggle3d = null;
-    soundOptions._toggle3d_perspective.dispose();
-    soundOptions._toggle3d_perspective = null;
+    soundOptions._toggle3d_cg.dispose();
+    soundOptions._toggle3d_cg = null;
   }
 
   function saveOptions(sound) {
@@ -257,7 +309,10 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       setPref('is120Enabled', target._toggle120.value);
     }
     setPref('isDepthEnabled', target._toggle3d.value);
-    setPref('isDepthPerspectiveEnabled', target._toggle3d_perspective.value);
+    if (window.currentCgId && target._toggle3d_cg) {
+      setCgDisabled(window.currentCgId, !target._toggle3d_cg.value);
+    }
+    syncCurrentChara3D();
     if (cfg.enableFpsToggle) {
       console.log(localStorage.getItem('kantai3d.is120Enabled'));
       createjs.Ticker.setFPS(getPref('is120Enabled') ? 120 : 60);
@@ -270,14 +325,18 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions._toggle120.value = getPref('is120Enabled');
     }
     soundOptions._toggle3d.value = getPref('isDepthEnabled');
-    soundOptions._toggle3d_perspective.value = getPref('isDepthPerspectiveEnabled');
+    soundOptions._toggle3d_cg.value = !isCgDisabled(window.currentCgId);
+    if (soundOptions._toggle3d_cg_text) {
+      soundOptions._toggle3d_cg_text.text = formatText2(cfg.text2);
+    }
     if (cfg.enableFpsToggle) {
       console.log(createjs.Ticker.timingMode);
       console.log(createjs.Ticker.framerate);
     }
   }
 
-  function applyLoadedDepthMap() {
+  function applyLoadedDepthMap(cgId) {
+    window.currentLoadedCgId = cgId || null;
     if (window.displacementSprite && window.displacementSprite.texture && window.displacementSprite.texture.baseTexture) {
       window.displacementSprite.texture.baseTexture.scaleMode = PIXI.SCALE_MODES.NEAREST;
     }
@@ -297,6 +356,75 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
         : (window.maskedDepthTex || window.displacementSprite.texture);
   }
 
+  function loadDepthUrl(url, targetChara, cgId) {
+    window.displacementSprite = PIXI.Sprite.fromImage(url);
+    window.displacementFilter = PIXI.DepthPerspectiveFilter;
+
+    window.displacementFilter.uniforms.textureSize = {
+      0: targetChara.texture.width,
+      1: targetChara.texture.height
+    };
+
+    window.displacementSprite.visible = false;
+    window.displacementFilter.padding = 150;
+    window.currentChara = targetChara;
+
+    if (window.displacementSprite.width != 1) {
+      console.log('The depth map for this secretary is already loaded.');
+      applyLoadedDepthMap(cgId);
+    } else {
+      // The depth map is not loaded yet, and may not exist on server at all.
+      // Disable the filter first.
+      targetChara.filters = [];
+      window.currentChara.filters = [];
+
+      window.displacementSprite.texture.baseTexture.on('loaded', function () {
+        console.log('The depth map for this secretary is now loaded.');
+        if (
+          window.currentChara !== targetChara ||
+          (cgId && window.currentCgId && window.currentCgId !== cgId) ||
+          !getPref('isDepthEnabled') ||
+          isCgDisabled(cgId)
+        ) {
+          return;
+        }
+        applyLoadedDepthMap(cgId);
+      });
+
+      window.displacementSprite.texture.baseTexture.on('error', function () {
+        console.log(
+          'The depth map for this secretary is not available. Please visit https://github.com/laplamgor/kantai3d to report the issue.'
+        );
+      });
+    }
+  }
+
+  function syncCurrentChara3D() {
+    if (!window.currentChara) return;
+    if (!getPref('isDepthEnabled') || isCgDisabled(window.currentCgId)) {
+      window.currentChara.filters = [];
+      if (window.jiggledBaseMapMesh) {
+        window.jiggledBaseMapMesh.visible = false;
+      }
+      return;
+    }
+    if (window.currentDepthUrl && window.currentDepthUrl.includes('http')) {
+      if (
+        window.displacementSprite &&
+        window.displacementSprite.texture &&
+        window.currentLoadedCgId === window.currentCgId &&
+        window.displacementSprite.width != 1
+      ) {
+        window.currentChara.filters = [window.displacementFilter];
+        if (window.jiggledBaseMapMesh) {
+          window.jiggledBaseMapMesh.visible = true;
+        }
+      } else {
+        loadDepthUrl(window.currentDepthUrl, window.currentChara, window.currentCgId);
+      }
+    }
+  }
+
   function onPortChara(chara) {
     const cfg = getConfig();
     window.portOffset = -window.charal + window.charah.x;
@@ -306,49 +434,19 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       SHIP_CG_REGEX,
       'https://kantai3d.com/dp2/$1_$2_v$4.png'
     );
+    const cgId = extractCgId(window.displacementPath);
+    if (cgId) window.currentCgId = cgId;
+    window.currentChara = chara;
+    window.currentDepthUrl = url1;
+    window.currentLoadedCgId = null;
 
     if (cfg.enableFpsToggle) {
       createjs.Ticker.setFPS(getPref('is120Enabled') ? 120 : 60);
     }
     window.displacementFilter = PIXI.DepthPerspectiveFilter;
 
-    const loadDepthUrl = function (url, targetChara) {
-      window.displacementSprite = PIXI.Sprite.fromImage(url);
-      window.displacementFilter = PIXI.DepthPerspectiveFilter;
-
-      window.displacementFilter.uniforms.textureSize = {
-        0: targetChara.texture.width,
-        1: targetChara.texture.height
-      };
-
-      window.displacementSprite.visible = false;
-      window.displacementFilter.padding = 150;
-      window.currentChara = targetChara;
-
-      if (window.displacementSprite.width != 1) {
-        console.log('The depth map for this secretary is already loaded.');
-        applyLoadedDepthMap();
-      } else {
-        // The depth map is not loaded yet, and may not exist on server at all.
-        // Disable the filter first.
-        targetChara.filters = [];
-        window.currentChara.filters = [];
-
-        window.displacementSprite.texture.baseTexture.on('loaded', function () {
-          console.log('The depth map for this secretary is now loaded.');
-          applyLoadedDepthMap();
-        });
-
-        window.displacementSprite.texture.baseTexture.on('error', function () {
-          console.log(
-            'The depth map for this secretary is not available. Please visit https://github.com/laplamgor/kantai3d to report the issue.'
-          );
-        });
-      }
-    };
-
-    if (getPref('isDepthEnabled') && url1?.includes('http')) {
-      loadDepthUrl(url1, chara);
+    if (getPref('isDepthEnabled') && !isCgDisabled(cgId) && url1?.includes('http')) {
+      loadDepthUrl(url1, chara, cgId);
     } else {
       chara.filters = [];
     }
@@ -890,13 +988,11 @@ uniform vec4 filterClamp;
 
 varying vec2 vTextureCoord;
 varying vec4 vColor;
-uniform vec4 dimensions;
 uniform vec2 mapDimensions;
 uniform float scale;
 uniform float focus;
 uniform float skipRadius;
 uniform vec2 depthRange;
-uniform float cameraMode;
 
 // Depth is stored as 16 bits split across R (high byte) and G (low byte):
 // v16 = R*256 + G, normalised back to 0..1.
@@ -983,59 +1079,34 @@ void main(void)
     vec2 invTexScale = 1.0 / max(textureSize * textureScale, vec2(1.0));
     vec2 posUv = (vTextureCoord * frameSize - filterAreaOffset - padding) * invTexScale;
 
-    vec2 pStart;
-    vec2 pDelta;
-    float wStart;
-    float wDelta;
-    if (cameraMode > 0.5)
-    {
-        vec2 imgScale = textureSize / max(textureSize.x, textureSize.y);
-        vec2 pScreen = (posUv - 0.5) * imgScale;
-        float yaw = offset.x * 1.15;
-        float pitch = offset.y * 1.15;
-        float zScale = 3.0 * scale;
-        float zFront = (1.0 - focus) * zScale;
-        float zBack  = -focus * zScale;
-        float perspK = min(0.45, 0.55 / max(zFront, 0.01));
+    vec2 imgScale = textureSize / max(textureSize.x, textureSize.y);
+    vec2 pScreen = (posUv - 0.5) * imgScale;
+    float yaw = offset.x * 1.15;
+    float pitch = offset.y * 1.15;
+    float zScale = 3.0 * scale;
+    float zFront = (1.0 - focus) * zScale;
+    float zBack  = -focus * zScale;
+    float perspK = min(0.45, 0.55 / max(zFront, 0.01));
 
-        float cy = cos(yaw), sy = sin(yaw);
-        float cx = cos(pitch), sx = sin(pitch);
-        vec3 right   = vec3(cy, 0.0, -sy);
-        vec3 down    = vec3(sy * sx, cx, cy * sx);
-        vec3 forward = vec3(-sy * cx, sx, -cy * cx);
+    float cy = cos(yaw), sy = sin(yaw);
+    float cx = cos(pitch), sx = sin(pitch);
+    vec3 right   = vec3(cy, 0.0, -sy);
+    vec3 down    = vec3(sy * sx, cx, cy * sx);
+    vec3 forward = vec3(-sy * cx, sx, -cy * cx);
 
-        vec3 rayO = pScreen.x * right + pScreen.y * down;
-        vec3 rayD = (perspK * pScreen.x) * right + (perspK * pScreen.y) * down + forward;
-        float dz = min(rayD.z, -0.05);
+    vec3 rayO = pScreen.x * right + pScreen.y * down;
+    vec3 rayD = (perspK * pScreen.x) * right + (perspK * pScreen.y) * down + forward;
+    float dz = min(rayD.z, -0.05);
 
-        float lamFront = (zFront - rayO.z) / dz;
-        float lamBack  = (zBack - rayO.z) / dz;
+    float lamFront = (zFront - rayO.z) / dz;
+    float lamBack  = (zBack - rayO.z) / dz;
 
-        pStart = (rayO.xy + lamFront * rayD.xy) / imgScale;
-        vec2 pEnd = (rayO.xy + lamBack * rayD.xy) / imgScale;
-        pDelta = pStart - pEnd;
-        wStart = 1.0 - perspK * zFront;
-        float wEnd = 1.0 - perspK * zBack;
-        wDelta = wStart - wEnd;
-    }
-    else
-    {
-        float aspect = dimensions.x / dimensions.y;
-        vec2 scale2 =
-            vec2(scale * min(1.0, 1.0 / aspect), scale * min(1.0, aspect)) * vec2(1.0, -1.0);
-        vec2 vec0 = ((0.5 - focus) * offset - offset * 0.5) * scale2;
-        vec2 vec1 = ((0.5 - focus) * offset + offset * 0.5) * scale2;
-
-        vec2 coordStart = vTextureCoord + vec1;
-        vec2 coordDelta = vec1 - vec0;
-
-        vec2 uvStart = (coordStart * frameSize - filterAreaOffset - padding) * invTexScale;
-        vec2 uvDelta = (coordDelta * frameSize) * invTexScale;
-        pStart = uvStart - 0.5;
-        pDelta = uvDelta;
-        wStart = 1.0;
-        wDelta = 0.0;
-    }
+    vec2 pStart = (rayO.xy + lamFront * rayD.xy) / imgScale;
+    vec2 pEnd = (rayO.xy + lamBack * rayD.xy) / imgScale;
+    vec2 pDelta = pStart - pEnd;
+    float wStart = 1.0 - perspK * zFront;
+    float wEnd = 1.0 - perspK * zBack;
+    float wDelta = wStart - wEnd;
 
     float tEnter = 0.0;
     float tExit = 1.0;
@@ -1251,11 +1322,6 @@ void main(void)
       refreshGyroData();
     }
 
-    this.uniforms.dimensions = {
-      0: input.sourceFrame.width,
-      1: input.sourceFrame.height
-    };
-
     this.uniforms.padding = this.padding;
 
     this.uniforms.frameSize = {
@@ -1270,7 +1336,6 @@ void main(void)
 
     this.uniforms.depthRange = window.depthRange || [0.0, 1.0];
     this.uniforms.skipRadius = window.depthSkipRadius || 0.0;
-    this.uniforms.cameraMode = getPref('isDepthPerspectiveEnabled') ? 1.0 : 0.0;
 
     if (typeof window.kantai3dInterface === 'undefined') {
       updateMouseParallax();
