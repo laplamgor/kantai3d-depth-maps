@@ -199,8 +199,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
     soundOptions._toggle3d = createToggle();
     soundOptions._toggle3d.position.set(-120, 150);
-    soundOptions._toggle3d_ai = createToggle();
-    soundOptions._toggle3d_ai.position.set(-120, 215);
+    soundOptions._toggle3d_perspective = createToggle();
+    soundOptions._toggle3d_perspective.position.set(-120, 215);
 
     soundOptions._toggle3d_text = new PIXI.Text(
       cfg.text1,
@@ -208,11 +208,11 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     );
     soundOptions._toggle3d_text.position.set(-360, cfg.enableFpsToggle ? 88 : 150);
 
-    soundOptions._toggle3d_ai_text = new PIXI.Text(
+    soundOptions._toggle3d_perspective_text = new PIXI.Text(
       cfg.text2,
       new PIXI.TextStyle({ fontFamily: 'Georgia', fontSize: 18, fill: '#ffffff' })
     );
-    soundOptions._toggle3d_ai_text.position.set(-360, 290);
+    soundOptions._toggle3d_perspective_text.position.set(-360, 290);
 
     soundOptions._toggle3d_bg = new PIXI.Graphics();
     soundOptions._toggle3d_bg
@@ -225,9 +225,9 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions.addChild(soundOptions._toggle120);
     }
     soundOptions.addChild(soundOptions._toggle3d);
-    soundOptions.addChild(soundOptions._toggle3d_ai);
+    soundOptions.addChild(soundOptions._toggle3d_perspective);
     soundOptions.addChild(soundOptions._toggle3d_text);
-    soundOptions.addChild(soundOptions._toggle3d_ai_text);
+    soundOptions.addChild(soundOptions._toggle3d_perspective_text);
   }
 
   function initOptionsUI(soundOptions) {
@@ -235,7 +235,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions._toggle120.initialize();
     }
     soundOptions._toggle3d.initialize();
-    soundOptions._toggle3d_ai.initialize();
+    soundOptions._toggle3d_perspective.initialize();
   }
 
   function disposeOptionsUI(soundOptions) {
@@ -245,8 +245,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     }
     soundOptions._toggle3d.dispose();
     soundOptions._toggle3d = null;
-    soundOptions._toggle3d_ai.dispose();
-    soundOptions._toggle3d_ai = null;
+    soundOptions._toggle3d_perspective.dispose();
+    soundOptions._toggle3d_perspective = null;
   }
 
   function saveOptions(sound) {
@@ -257,7 +257,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       setPref('is120Enabled', target._toggle120.value);
     }
     setPref('isDepthEnabled', target._toggle3d.value);
-    setPref('isDepthAiEnabled', target._toggle3d_ai.value);
+    setPref('isDepthPerspectiveEnabled', target._toggle3d_perspective.value);
     if (cfg.enableFpsToggle) {
       console.log(localStorage.getItem('kantai3d.is120Enabled'));
       createjs.Ticker.setFPS(getPref('is120Enabled') ? 120 : 60);
@@ -270,7 +270,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       soundOptions._toggle120.value = getPref('is120Enabled');
     }
     soundOptions._toggle3d.value = getPref('isDepthEnabled');
-    soundOptions._toggle3d_ai.value = getPref('isDepthAiEnabled');
+    soundOptions._toggle3d_perspective.value = getPref('isDepthPerspectiveEnabled');
     if (cfg.enableFpsToggle) {
       console.log(createjs.Ticker.timingMode);
       console.log(createjs.Ticker.framerate);
@@ -341,7 +341,7 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
 
         window.displacementSprite.texture.baseTexture.on('error', function () {
           console.log(
-            'The depth map for this secretary is not available. Please visit https://github.com/laplamgor/kantai3d to check the supported CG list and consider to contribute your own depth map.'
+            'The depth map for this secretary is not available. Please visit https://github.com/laplamgor/kantai3d to report the issue.'
           );
         });
       }
@@ -362,6 +362,9 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     window.jiggleMovement = [];
     window.damping = [];
     window.springiness = [];
+    window.jiggleWeights = [];
+    window.jiggleRestPositions = [];
+    window.jiggleActive = false;
 
     const depthImg = depthMap.baseTexture.source;
     const tempCanvas = document.createElement('canvas');
@@ -393,11 +396,14 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
         const b = dmData[pixelIdx + 2];
         if (b > 0) window.hasJiggle = true;
 
-        window.damping.push(1.0 / ((b / 255.0) * 16.0 + 1));
-        window.springiness.push(1.0 / ((b / 255.0) * 32.0 + 1));
+        const w = b / 255.0;
+        window.jiggleWeights.push(w);
+        window.jiggleRestPositions.push({ x: window.gridW * x, y: y * window.gridH });
+        window.damping.push(0.08 + (1.0 - w) * 0.14);
+        window.springiness.push(0.18 + (1.0 - w) * 0.25);
 
         window.jiggleStaticFlags.push(b == 0);
-        window.jiggleMovement.push((r - 127.0) / 128.0);
+        window.jiggleMovement.push(w * (0.85 + 0.3 * Math.abs((r - 127.0) / 128.0)));
       }
     }
 
@@ -552,6 +558,13 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
   }
 
   const MAX_TILT_OFFSET = 0.5;
+  let jiggleDragging = false;
+  let jiggleGrabX = 0;
+  let jiggleGrabY = 0;
+  let jiggleCurX = 0;
+  let jiggleCurY = 0;
+  let prevPokeX = null;
+  let prevPokeY = null;
 
   function resetParallaxTracking() {
     window.mousex1 = null;
@@ -560,12 +573,88 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     window.My = null;
     window.Mx2 = null;
     window.My2 = null;
+    prevPokeX = null;
+    prevPokeY = null;
+    jiggleDragging = false;
+  }
+
+  function screenToCharaLocal(gx, gy) {
+    if (!window.currentChara || !window.currentChara.worldTransform) return null;
+    const wt = window.currentChara.worldTransform;
+    const det = wt.a * wt.d - wt.b * wt.c;
+    if (Math.abs(det) <= 1e-6) return null;
+    return [
+      ((gx - wt.tx) * wt.d - (gy - wt.ty) * wt.c) / det,
+      ((gy - wt.ty) * wt.a - (gx - wt.tx) * wt.b) / det
+    ];
+  }
+
+  function clientToPixiGlobal(clientX, clientY) {
+    if (!window.pixiApp || !window.pixiApp.view || !window.pixiApp.renderer) return null;
+    const rect = window.pixiApp.view.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const res = window.pixiApp.renderer.resolution || 1;
+    const gx = ((clientX - rect.left) / rect.width) * (window.pixiApp.renderer.width / res);
+    const gy = ((clientY - rect.top) / rect.height) * (window.pixiApp.renderer.height / res);
+    return [gx, gy];
+  }
+
+  function applyCursorPokeImpulse(cx, cy, vx, vy, radius) {
+    if (!window.hasJiggle || !window.jigglePositions || !window.jiggleWeights) return;
+    const r2 = radius * radius;
+    const sigma2 = 2.0 * (radius * 0.45) * (radius * 0.45);
+    for (let i = 0; i < window.jigglePositions.length; i++) {
+      if (window.jiggleStaticFlags[i]) continue;
+      const w = window.jiggleWeights[i] || 0;
+      if (w <= 0) continue;
+      const p = window.jigglePositions[i];
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < r2) {
+        const falloff = Math.exp(-d2 / sigma2) * w;
+        window.jiggleVelocities[i].x += vx * falloff * 0.75;
+        window.jiggleVelocities[i].y += vy * falloff * 0.75;
+        window.jiggleActive = true;
+      }
+    }
   }
 
   function bindParallaxListeners() {
     if (window.__k3dInputListenersBound) return;
     window.__k3dInputListenersBound = true;
     window.addEventListener('blur', resetParallaxTracking);
+    window.addEventListener('pointerdown', function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (!window.hasJiggle || !window.currentChara || !window.currentChara.texture) return;
+      const g = clientToPixiGlobal(e.clientX, e.clientY);
+      if (!g) return;
+      const loc = screenToCharaLocal(g[0], g[1]);
+      if (!loc) return;
+      const tex = window.currentChara.texture;
+      if (loc[0] >= 0 && loc[0] <= tex.width && loc[1] >= 0 && loc[1] <= tex.height) {
+        jiggleDragging = true;
+        jiggleGrabX = jiggleCurX = loc[0];
+        jiggleGrabY = jiggleCurY = loc[1];
+        window.jiggleActive = true;
+        applyCursorPokeImpulse(loc[0], loc[1], 0, 9.0, 65.0);
+      }
+    }, { passive: true });
+    window.addEventListener('pointermove', function (e) {
+      if (!jiggleDragging) return;
+      const g = clientToPixiGlobal(e.clientX, e.clientY);
+      if (!g) return;
+      const loc = screenToCharaLocal(g[0], g[1]);
+      if (!loc) return;
+      jiggleCurX = loc[0];
+      jiggleCurY = loc[1];
+    }, { passive: true });
+    window.addEventListener('pointerup', function () {
+      jiggleDragging = false;
+    }, { passive: true });
+    window.addEventListener('pointercancel', function () {
+      jiggleDragging = false;
+    }, { passive: true });
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) resetParallaxTracking();
@@ -652,6 +741,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       window.My = null;
       window.Mx2 = null;
       window.My2 = null;
+      prevPokeX = null;
+      prevPokeY = null;
       if (rawDt > 500) {
         window.mousex = 0;
         window.mousey = 0;
@@ -675,6 +766,33 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
         window.mousex1 = mousex2;
         window.mousey1 = mousey2;
       }
+
+      if (window.hasJiggle && !jiggleDragging) {
+        const loc = screenToCharaLocal(mousex2, mousey2);
+        if (loc) {
+          if (prevPokeX !== null && prevPokeY !== null) {
+            let vx = loc[0] - prevPokeX;
+            let vy = loc[1] - prevPokeY;
+            const speed = Math.hypot(vx, vy);
+            if (speed > 0.5 && speed <= 200.0) {
+              vx = Math.max(-35.0, Math.min(35.0, vx));
+              vy = Math.max(-35.0, Math.min(35.0, vy));
+              applyCursorPokeImpulse(loc[0], loc[1], vx, vy, 60.0);
+            }
+          }
+          prevPokeX = loc[0];
+          prevPokeY = loc[1];
+        } else {
+          prevPokeX = null;
+          prevPokeY = null;
+        }
+      } else {
+        prevPokeX = null;
+        prevPokeY = null;
+      }
+    } else {
+      prevPokeX = null;
+      prevPokeY = null;
     }
 
     const flip =
@@ -1152,7 +1270,7 @@ void main(void)
 
     this.uniforms.depthRange = window.depthRange || [0.0, 1.0];
     this.uniforms.skipRadius = window.depthSkipRadius || 0.0;
-    this.uniforms.cameraMode = getPref('isDepthAiEnabled') ? 1.0 : 0.0;
+    this.uniforms.cameraMode = getPref('isDepthPerspectiveEnabled') ? 1.0 : 0.0;
 
     if (typeof window.kantai3dInterface === 'undefined') {
       updateMouseParallax();
@@ -1178,12 +1296,8 @@ void main(void)
         window.My = newMy;
         window.Mx = newMx;
 
-        for (let y = 0; y < window.jiggleMeshH; y++) {
-          for (let x = 0; x < window.jiggleMeshW; x++) {
-            resetForce(x, y);
-          }
-        }
-
+        let aX = 0;
+        let aY = 0;
         if (
           window.Mx &&
           window.My &&
@@ -1193,51 +1307,143 @@ void main(void)
           window.Mx != -999999 &&
           window.Mx2 != -999999
         ) {
-          const aX = Math.max(-0.08, Math.min(0.08, (window.Mx2 - window.Mx) - (window.Mx - newMx)));
-          const aY = Math.max(-0.08, Math.min(0.08, (window.My2 - window.My) - (window.My - newMy)));
+          aX = Math.max(-0.12, Math.min(0.12, (window.Mx2 - window.Mx) - (window.Mx - newMx)));
+          aY = Math.max(-0.12, Math.min(0.12, (window.My2 - window.My) - (window.My - newMy)));
+          if (Math.abs(aX) + Math.abs(aY) > 0.0005) {
+            window.jiggleActive = true;
+          }
+        }
+
+        if (window.jiggleActive || jiggleDragging) {
+          for (let y = 0; y < window.jiggleMeshH; y++) {
+            for (let x = 0; x < window.jiggleMeshW; x++) {
+              resetForce(x, y);
+            }
+          }
+
+          if (Math.abs(aX) + Math.abs(aY) > 0) {
+            for (let y = 0; y < window.jiggleMeshH; y++) {
+              for (let x = 0; x < window.jiggleMeshW; x++) {
+                const idx = y * window.jiggleMeshW + x;
+                const m = window.jiggleMovement[idx];
+                window.jiggleForces[idx].x += aX * m * -120;
+                window.jiggleForces[idx].y += aY * m * 120;
+              }
+            }
+          }
+
+          for (let i = 0; i < window.jigglePositions.length; i++) {
+            if (window.jiggleStaticFlags[i]) continue;
+            const rest = window.jiggleRestPositions && window.jiggleRestPositions[i];
+            if (!rest) continue;
+            const p = window.jigglePositions[i];
+            const f = window.jiggleForces[i];
+            const w = window.jiggleWeights[i] || 0;
+            const kAnchor = 0.045 + (1.0 - w) * 0.08;
+            f.x += (rest.x - p.x) * kAnchor;
+            f.y += (rest.y - p.y) * kAnchor;
+          }
+
+          if (jiggleDragging) {
+            let pullX = jiggleCurX - jiggleGrabX;
+            let pullY = jiggleCurY - jiggleGrabY;
+            const pullLen = Math.hypot(pullX, pullY);
+            if (pullLen > 30.0 && pullLen > 1e-6) {
+              const ps = 30.0 / pullLen;
+              pullX *= ps;
+              pullY *= ps;
+            }
+            const grabRadius2 = 85.0 * 85.0;
+            const grabSigma2 = 2.0 * (85.0 * 0.45) * (85.0 * 0.45);
+            for (let i = 0; i < window.jigglePositions.length; i++) {
+              if (window.jiggleStaticFlags[i]) continue;
+              const rest = window.jiggleRestPositions && window.jiggleRestPositions[i];
+              if (!rest) continue;
+              const dx = rest.x - jiggleGrabX;
+              const dy = rest.y - jiggleGrabY;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < grabRadius2) {
+                const falloff = Math.exp(-d2 / grabSigma2) * (window.jiggleWeights[i] || 0);
+                const pos = window.jigglePositions[i];
+                const f = window.jiggleForces[i];
+                f.x += (rest.x + pullX - pos.x) * 0.28 * falloff;
+                f.y += (rest.y + pullY - pos.y) * 0.28 * falloff;
+              }
+            }
+          }
 
           for (let y = 0; y < window.jiggleMeshH; y++) {
             for (let x = 0; x < window.jiggleMeshW; x++) {
-              const idx = y * window.jiggleMeshW + x;
-              const m = window.jiggleMovement[idx];
-              window.jiggleForces[idx].x += aX * m * -50;
-              window.jiggleForces[idx].y += aY * m * 50;
+              if (x != 0) {
+                springUpdate(x - 1, y, x, y);
+              }
+              if (y != 0) {
+                springUpdate(x, y - 1, x, y);
+              }
             }
           }
-        }
 
-        for (let y = 0; y < window.jiggleMeshH; y++) {
-          for (let x = 0; x < window.jiggleMeshW; x++) {
-            if (x != 0) {
-              springUpdate(x - 1, y, x, y);
-            }
-            if (y != 0) {
-              springUpdate(x, y - 1, x, y);
+          for (let y = 0; y < window.jiggleMeshH; y++) {
+            for (let x = 0; x < window.jiggleMeshW; x++) {
+              addDampingForce(x, y);
+              update(x, y);
             }
           }
-        }
 
-        for (let y = 0; y < window.jiggleMeshH; y++) {
-          for (let x = 0; x < window.jiggleMeshW; x++) {
-            addDampingForce(x, y);
-            update(x, y);
+          let energy = 0;
+          for (let i = 0; i < window.jigglePositions.length; i++) {
+            const pos = window.jigglePositions[i];
+            if (!window.jiggleStaticFlags[i] && window.jiggleRestPositions && window.jiggleRestPositions[i]) {
+              const rest = window.jiggleRestPositions[i];
+              const w = window.jiggleWeights[i] || 0;
+              const maxDisp = 28.0 * w;
+              const ox = pos.x - rest.x;
+              const oy = pos.y - rest.y;
+              const dLen = Math.hypot(ox, oy);
+              if (dLen > maxDisp && dLen > 1e-6) {
+                const s = maxDisp / dLen;
+                pos.x = rest.x + ox * s;
+                pos.y = rest.y + oy * s;
+              }
+              const vel = window.jiggleVelocities[i];
+              energy += Math.abs(vel.x) + Math.abs(vel.y) + Math.abs(pos.x - rest.x) + Math.abs(pos.y - rest.y);
+            }
+            vertices[i * 2] = Math.min(Math.max(pos.x, 0), baseMap.width);
+            vertices[i * 2 + 1] = Math.min(Math.max(pos.y, 0), baseMap.height);
+
+            vertices2[i * 2] = vertices[i * 2];
+            vertices2[i * 2 + 1] = vertices[i * 2 + 1];
           }
-        }
 
-        for (let i = 0; i < window.jigglePositions.length; i++) {
-          const pos = window.jigglePositions[i];
-          vertices[i * 2] = Math.min(Math.max(pos.x, 0), baseMap.width);
-          vertices[i * 2 + 1] = Math.min(Math.max(pos.y, 0), baseMap.height);
+          if (!jiggleDragging && energy < 0.05) {
+            for (let i = 0; i < window.jigglePositions.length; i++) {
+              const rest = window.jiggleRestPositions && window.jiggleRestPositions[i];
+              if (rest) {
+                window.jigglePositions[i].x = rest.x;
+                window.jigglePositions[i].y = rest.y;
+                vertices[i * 2] = Math.min(Math.max(rest.x, 0), baseMap.width);
+                vertices[i * 2 + 1] = Math.min(Math.max(rest.y, 0), baseMap.height);
+                vertices2[i * 2] = vertices[i * 2];
+                vertices2[i * 2 + 1] = vertices[i * 2 + 1];
+              }
+              window.jiggleVelocities[i].x = 0;
+              window.jiggleVelocities[i].y = 0;
+              window.jiggleForces[i].x = 0;
+              window.jiggleForces[i].y = 0;
+            }
+            window.jiggleActive = false;
+          }
 
-          vertices2[i * 2] = vertices[i * 2];
-          vertices2[i * 2 + 1] = vertices[i * 2 + 1];
+          window.jiggledDepthMapMesh.visible = true;
+          window.pixiApp.renderer.render(window.jiggledDepthMapMesh, window.jiggledDepthMapRT.texture);
+          window.jiggledDepthMapMesh.visible = false;
+          this.uniforms.displacementMap = window.jiggledDepthMapRT.texture;
+        } else {
+          this.uniforms.displacementMap = window.maskedDepthTex || window.displacementSprite.texture;
         }
+      } else {
+        this.uniforms.displacementMap = window.maskedDepthTex || window.displacementSprite.texture;
       }
-
-      window.jiggledDepthMapMesh.visible = true;
-      window.pixiApp.renderer.render(window.jiggledDepthMapMesh, window.jiggledDepthMapRT.texture);
-      window.jiggledDepthMapMesh.visible = false;
-      this.uniforms.displacementMap = window.jiggledDepthMapRT.texture;
     } else {
       this.uniforms.displacementMap = window.maskedDepthTex || window.displacementSprite.texture;
     }
