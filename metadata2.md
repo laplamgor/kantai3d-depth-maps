@@ -807,6 +807,8 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
     window.displacementFilter.uniforms.offset = clampTiltTarget(curX + stepX, curY + stepY);
   }
 
+  const GYRO_OFFSET_SCALE = 0.35;
+
   function refreshGyroData() {
     const now = Date.now();
     const rawDt = window.gyrot ? now - window.gyrot : 16;
@@ -818,9 +820,16 @@ Unified Kantai3D runtime (options UI, depth map loader, DepthPerspectiveFilter s
       window.My2 = null;
     }
 
-    const tx = Number(window.kantai3dInterface.getX()) || 0;
-    const ty = Number(window.kantai3dInterface.getY()) || 0;
-    applySmoothedOffset(tx, ty, rawDt);
+    if (
+      !window.displacementFilter ||
+      !window.displacementFilter.uniforms
+    ) {
+      return;
+    }
+
+    const tx = (Number(window.kantai3dInterface.getX()) || 0) * GYRO_OFFSET_SCALE;
+    const ty = (Number(window.kantai3dInterface.getY()) || 0) * GYRO_OFFSET_SCALE;
+    window.displacementFilter.uniforms.offset = clampTiltTarget(tx, ty);
   }
 
   function updateMouseParallax() {
